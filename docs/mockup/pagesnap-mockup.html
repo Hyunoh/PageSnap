@@ -1,0 +1,719 @@
+<title>PageSnap 화면 시뮬레이션</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=Noto+Serif+KR:wght@400;600&display=swap">
+<style>
+/* Layout: header + step rail, then a scaled Mac desktop stage beside a spec/log panel; stacks on narrow screens */
+:root{
+  --bg:#f3f4f7; --surface:#ffffff; --fg:#1b2130; --muted:#5d6577; --line:#dde1ea;
+  --accent:#2f55c8; --accent-soft:#e6ecfb; --ok:#1f7a4d; --warn:#a4620b; --err:#b3261e;
+  --log-bg:#151a26; --log-fg:#cfd6e6;
+  --font-ui:"IBM Plex Sans KR",-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#12151c; --surface:#1b2029; --fg:#e7eaf2; --muted:#9aa3b5; --line:#2c3341;
+  --accent:#8aa6ff; --accent-soft:#232c45; --ok:#5fcf95; --warn:#f0b35a; --err:#ff8a80;
+  --log-bg:#0b0e14; --log-fg:#cfd6e6; color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#12151c; --surface:#1b2029; --fg:#e7eaf2; --muted:#9aa3b5; --line:#2c3341;
+  --accent:#8aa6ff; --accent-soft:#232c45; --ok:#5fcf95; --warn:#f0b35a; --err:#ff8a80;
+  --log-bg:#0b0e14; --log-fg:#cfd6e6; color-scheme:dark;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--fg);font-family:var(--font-ui);font-size:14px;line-height:1.55}
+.wrap{max-width:1320px;margin:0 auto;padding-block:28px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:20px}
+header.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px}
+header.top h1{margin:0;font-size:26px;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+header.top p{margin:4px 0 0;color:var(--muted);max-width:68ch}
+.badge{font-family:var(--font-mono);font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:3px 10px;background:var(--surface)}
+.steps{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.steps button{flex:0 0 auto;font:inherit;font-size:13px;border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:8px;padding:6px 11px;cursor:pointer;display:flex;gap:7px;align-items:center}
+.steps button .n{font-family:var(--font-mono);font-size:11px;color:var(--muted)}
+.steps button.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:600}
+.steps button.on .n{color:var(--accent)}
+.steps button:focus-visible,.ctl:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
+@media (max-width:980px){.grid{grid-template-columns:minmax(0,1fr)}}
+.stage-outer{position:relative;width:100%;aspect-ratio:1000/625;border-radius:12px;overflow:hidden;box-shadow:0 1px 0 var(--line),0 12px 32px rgba(0,0,0,.18);max-width:100%}
+.panel{display:flex;flex-direction:column;gap:14px;min-width:0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
+.card h2{margin:0 0 6px;font-size:16px;font-weight:600}
+.card h3{margin:0 0 8px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.card p{margin:0 0 8px;color:var(--fg)}
+.specs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.spec{font-family:var(--font-mono);font-size:11.5px;background:var(--accent-soft);color:var(--accent);border-radius:5px;padding:2px 7px}
+.actions{display:flex;flex-direction:column;gap:6px}
+.ctl{font:inherit;font-size:13px;text-align:left;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:8px 11px;cursor:pointer}
+.ctl:hover{border-color:var(--accent)}
+.ctl.primary{background:var(--accent);color:var(--surface);border-color:var(--accent);font-weight:600}
+.ctl kbd{font-family:var(--font-mono);font-size:11.5px}
+.speed{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.speed button{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px;padding:2px 8px;cursor:pointer}
+.speed button.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+.log{background:var(--log-bg);color:var(--log-fg);font-family:var(--font-mono);font-size:11.5px;line-height:1.6;border-radius:8px;padding:10px 12px;height:250px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.log .t{color:#6f7a93}
+.log .ok{color:#7fe0a8}.log .warn{color:#ffc46b}.log .err{color:#ff8a80}.log .key{color:#9db7ff}
+.confirm table{width:100%;border-collapse:collapse;font-size:13px}
+.confirm-wrap{overflow-x:auto}
+.confirm th,.confirm td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.confirm th{font-size:12px;color:var(--muted);font-weight:600}
+.confirm td.v{font-family:var(--font-mono);font-size:12.5px;white-space:nowrap}
+
+/* ===== Simulated macOS desktop (single fixed look, independent of page theme) ===== */
+.stage{position:absolute;left:0;top:0;width:1000px;height:625px;transform-origin:0 0;overflow:hidden;
+  font-family:-apple-system,"SF Pro Text","Apple SD Gothic Neo","IBM Plex Sans KR",sans-serif;color:#1d1d1f;font-size:13px;
+  background:linear-gradient(165deg,#34505f 0%,#5f7b7a 42%,#a99f84 78%,#c8b38c 100%);user-select:none;-webkit-user-select:none}
+.mb{position:absolute;left:0;top:0;right:0;height:24px;background:rgba(246,246,248,.72);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);display:flex;align-items:center;gap:16px;padding:0 12px;font-size:12.5px;z-index:80;color:#111}
+.mb .app{font-weight:700}
+.mb .sp{flex:1}
+.mb .si{display:flex;align-items:center;gap:5px;padding:1px 7px;border-radius:5px;cursor:pointer;font-variant-numeric:tabular-nums}
+.mb .si:hover,.mb .si.open{background:rgba(0,0,0,.1)}
+.mb .si .dot{width:8px;height:8px;border-radius:50%;background:#e5383b}
+.mb .si .dot.pause{background:#f2a20c;border-radius:2px}
+.mb .si .ico{width:15px;height:12px;border:1.6px solid #111;border-radius:2.5px;position:relative}
+.mb .si .ico::after{content:"";position:absolute;left:3px;top:2px;width:6px;height:5px;background:#111;border-radius:1px}
+.menu{position:absolute;top:26px;width:236px;background:rgba(250,250,252,.96);border-radius:9px;box-shadow:0 10px 30px rgba(0,0,0,.28),0 0 0 .5px rgba(0,0,0,.2);padding:5px;z-index:90;font-size:13px}
+.menu .mi{padding:4px 10px;border-radius:5px;display:flex;justify-content:space-between;gap:8px;cursor:default}
+.menu .mi.act{cursor:pointer}
+.menu .mi.act:hover{background:#0a7cff;color:#fff}
+.menu .mi.dim{color:#6e6e73;font-size:12px}
+.menu .mi .sc{color:#8a8a8e}
+.menu .mi.act:hover .sc{color:#e8f0ff}
+.menu hr{border:0;border-top:1px solid rgba(0,0,0,.12);margin:4px 6px}
+
+.win{position:absolute;background:#f5f5f7;border-radius:12px;box-shadow:0 22px 50px rgba(0,0,0,.35),0 0 0 .5px rgba(0,0,0,.25);overflow:hidden;display:flex;flex-direction:column}
+.win.inactive{box-shadow:0 12px 30px rgba(0,0,0,.22),0 0 0 .5px rgba(0,0,0,.2)}
+.tb{height:30px;flex:0 0 30px;display:flex;align-items:center;gap:8px;padding:0 12px;position:relative}
+.tl{display:flex;gap:7px}
+.tl i{width:12px;height:12px;border-radius:50%;background:#ff5f57;display:block}
+.tl i:nth-child(2){background:#febc2e}.tl i:nth-child(3){background:#28c840}
+.win.inactive .tl i{background:#d0d0d4}
+.tb .ttl{position:absolute;left:0;right:0;text-align:center;font-weight:600;font-size:13px;pointer-events:none}
+
+/* Browser + e-book viewer */
+#browser{left:40px;top:44px;width:700px;height:548px;z-index:10;background:#e9e9ec}
+#browser .tb{background:#ececee;border-bottom:1px solid #d4d4d8}
+.url{position:absolute;left:180px;right:120px;height:20px;top:5px;background:#fff;border-radius:6px;font-size:11.5px;color:#55555a;display:flex;align-items:center;justify-content:center}
+.viewerbar{height:34px;flex:0 0 34px;background:#2b2f36;color:#d9dbe0;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:12px}
+.viewer{flex:1;background:#4a4f58;display:flex;align-items:center;justify-content:center;position:relative}
+.bookpage{width:330px;height:440px;background:#fbf8f1;box-shadow:0 4px 18px rgba(0,0,0,.4);transition:opacity .22s ease,transform .22s ease}
+.bookpage.turn{opacity:.15;transform:translateX(-14px)}
+.pg{width:330px;height:440px;padding:38px 34px 28px;font-family:"Noto Serif KR","Apple Myungjo",serif;color:#2a261f;display:flex;flex-direction:column;font-size:11.5px;line-height:1.85}
+.pg h4{margin:6px 0 16px;font-size:16px;font-weight:600;letter-spacing:-.01em}
+.pg .chap{font-size:10px;letter-spacing:.2em;color:#8b7f68}
+.pg p{margin:0 0 9px;text-indent:1em}
+.pg .fn{margin-top:auto;text-align:center;font-size:10px;color:#8b7f68}
+.pg.cover{background:#24384a;color:#f3ead8;justify-content:center;align-items:flex-start;gap:10px}
+.pg.cover .k{font-size:10px;letter-spacing:.3em;color:#c9b48c}
+.pg.cover .t{font-size:30px;font-weight:600;line-height:1.25}
+.pg.cover .a{font-size:12px;margin-top:20px;color:#d9ccb2}
+.pg.end{justify-content:center;align-items:center;text-align:center}
+.navhint{position:absolute;right:10px;bottom:8px;font-size:11px;color:#c8ccd4}
+
+#notes{left:760px;top:362px;width:216px;height:200px;z-index:11;background:#fffef6}
+#notes .tb{background:#f2f0e4}
+#notes .body{padding:8px 12px;font-size:12px;color:#3a3a3c;line-height:1.6}
+
+/* PageSnap windows */
+.ps{z-index:30;background:#f2f2f5}
+.ps .tb{background:transparent}
+.psbody{padding:2px 20px 14px;display:flex;flex-direction:column;gap:10px;flex:1;min-height:0}
+.grp{background:#fff;border-radius:9px;box-shadow:0 0 0 .5px rgba(0,0,0,.12)}
+.grp .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 12px;min-height:34px}
+.grp .row+.row{border-top:1px solid #ececf0}
+.lbl{font-size:13px;color:#1d1d1f}
+.sub{font-size:11.5px;color:#6e6e73}
+.gh{font-size:11.5px;font-weight:600;color:#6e6e73;margin:0 0 -6px 4px}
+.btn{font:inherit;font-size:12.5px;border:0;border-radius:6px;padding:3px 11px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.25),0 1px 1px rgba(0,0,0,.08);cursor:pointer;color:#1d1d1f}
+.btn:hover{background:#f7f7f9}
+.btn.blue{background:#0a7cff;color:#fff;box-shadow:none;font-weight:600}
+.btn.blue:hover{background:#0067dc}
+.btn.big{padding:6px 18px;font-size:13.5px}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.red{color:#d70015}
+.seg{display:inline-flex;background:#e3e3e8;border-radius:7px;padding:2px;gap:2px}
+.seg button{font:inherit;font-size:12px;border:0;background:transparent;padding:2px 10px;border-radius:5px;cursor:pointer;color:#1d1d1f;font-variant-numeric:tabular-nums}
+.seg button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);font-weight:600}
+select.pop{font:inherit;font-size:12.5px;border:0;border-radius:6px;padding:3px 6px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.25);color:#1d1d1f}
+.mini{position:relative;width:128px;height:80px;border-radius:5px;background:linear-gradient(165deg,#34505f,#a99f84);overflow:hidden;flex:0 0 auto}
+.mini .r{position:absolute;border:1.5px solid #0a7cff;background:rgba(10,124,255,.18)}
+.mini .bw{position:absolute;background:rgba(255,255,255,.35);border-radius:2px}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto}
+.perm-ok{color:#1f7a4d;font-size:11.5px}
+.toast{background:#fff4e5;color:#7a4a00;border-radius:8px;padding:7px 10px;font-size:12px}
+.toast.okt{background:#e8f6ee;color:#185c3a}
+
+#onboard{left:260px;top:92px;width:480px;height:420px}
+#mainw{left:300px;top:42px;width:560px;height:560px}
+#complete{left:240px;top:56px;width:540px;height:540px}
+
+.perm{display:flex;gap:12px;align-items:center}
+.perm .pi{width:34px;height:34px;border-radius:8px;background:#e8eefc;display:flex;align-items:center;justify-content:center;font-size:16px;flex:0 0 auto;color:#0a5bd6;font-weight:700}
+.perm .tx{flex:1;min-width:0}
+.ok-chip{font-size:12px;color:#1f7a4d;font-weight:600}
+
+.sheet{position:absolute;left:50%;top:30px;transform:translateX(-50%);width:400px;background:#f2f2f5;border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.35),0 0 0 .5px rgba(0,0,0,.2);padding:16px;z-index:5;display:flex;flex-direction:column;gap:10px}
+.dim{position:absolute;inset:30px 0 0 0;background:rgba(0,0,0,.08);z-index:4}
+.num{width:64px;font:inherit;font-size:12.5px;border:0;border-radius:5px;padding:2px 6px;box-shadow:0 0 0 .5px rgba(0,0,0,.3);text-align:right;font-variant-numeric:tabular-nums;background:#fff;color:#1d1d1f}
+.txt{font:inherit;font-size:12.5px;border:0;border-radius:5px;padding:3px 7px;box-shadow:0 0 0 .5px rgba(0,0,0,.3);width:220px;background:#fff;color:#1d1d1f}
+.stepper{display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+.stepper button{width:22px;height:20px;border:0;border-radius:5px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.25);cursor:pointer;font:inherit;line-height:1;color:#1d1d1f}
+
+/* Region overlay */
+#region{position:absolute;inset:0;z-index:50;cursor:crosshair}
+#region .sel{position:absolute;border:1.5px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.48);outline:1px dashed rgba(10,124,255,.9);outline-offset:2px}
+#region .size{position:absolute;background:#0a7cff;color:#fff;font-size:11.5px;padding:2px 7px;border-radius:5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#region .hint{position:absolute;left:50%;top:40px;transform:translateX(-50%);background:rgba(20,20,22,.82);color:#fff;border-radius:10px;padding:9px 14px;font-size:12.5px;display:flex;gap:12px;align-items:center;cursor:default;white-space:nowrap}
+#region .hint .btn{font-size:12px}
+
+/* HUD */
+#hud{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:250px;padding:22px 18px;background:rgba(24,24,28,.8);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#fff;border-radius:18px;text-align:center;z-index:60;pointer-events:none}
+#hud .big{font-size:76px;font-weight:300;line-height:1;font-variant-numeric:tabular-nums}
+#hud .m{font-size:13px;margin-top:10px;line-height:1.5}
+#hud .s{font-size:11.5px;color:#b8b8c0;margin-top:6px}
+
+.cap-outline{position:absolute;border:1.5px dashed rgba(255,214,10,.9);z-index:45;pointer-events:none}
+.cap-outline span{position:absolute;left:-1px;top:-20px;background:rgba(255,214,10,.95);color:#222;font-size:10.5px;padding:1px 6px;border-radius:3px;white-space:nowrap}
+.flash{position:absolute;background:#fff;z-index:46;pointer-events:none;opacity:0}
+.flash.go{animation:fl .35s ease-out}
+@keyframes fl{0%{opacity:.85}100%{opacity:0}}
+
+#banner{position:absolute;right:12px;top:32px;width:312px;background:rgba(246,246,248,.95);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.3);padding:11px 13px;z-index:70;display:flex;gap:10px}
+#banner .bi{width:30px;height:30px;border-radius:7px;background:#1d3557;flex:0 0 auto;position:relative}
+#banner .bi::after{content:"";position:absolute;left:8px;top:9px;width:14px;height:11px;border:1.6px solid #fff;border-radius:2px}
+#banner .bt{font-weight:600;font-size:12.5px}
+#banner .bm{font-size:12px;color:#3a3a3c;margin-top:1px}
+#banner .ba{display:flex;gap:6px;margin-top:7px}
+
+.thumbs{display:flex;gap:14px}
+.th{display:flex;flex-direction:column;gap:4px;align-items:center}
+.thbox{width:96px;height:128px;overflow:hidden;border-radius:3px;box-shadow:0 0 0 .5px rgba(0,0,0,.25),0 2px 6px rgba(0,0,0,.15);background:#fbf8f1}
+.thbox .pg{transform:scale(.2909);transform-origin:0 0}
+.chip{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#e5f4ec;color:#1f7a4d}
+.chip.user{background:#fff1dc;color:#8a5300}
+.prog{height:6px;border-radius:3px;background:#dcdce2;overflow:hidden;flex:1}
+.prog i{display:block;height:100%;background:#0a7cff;width:0;transition:width .1s linear}
+@media (prefers-reduced-motion: reduce){.bookpage,.prog i{transition:none}.flash.go{animation:none}}
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>PageSnap 화면 시뮬레이션</h1>
+      <p>웹 전자책을 자동으로 넘기며 캡처하고 PDF로 묶는 macOS 앱의 화면 설계안입니다. 아래 가상 데스크톱 안의 창과 버튼을 실제처럼 조작할 수 있으며, 오른쪽 로그에서 앱 내부 판단 과정을 확인할 수 있습니다.</p>
+    </div>
+    <span class="badge">설계 초안 v1 · 2026-10-15</span>
+  </header>
+
+  <nav class="steps" id="steps" aria-label="화면 단계"></nav>
+
+  <div class="grid">
+    <div class="stage-outer" id="stageOuter">
+      <div class="stage" id="stage">
+        <!-- menu bar -->
+        <div class="mb">
+          <span style="font-size:14px"></span>
+          <span class="app" id="mbApp">PageSnap</span>
+          <span>파일</span><span>편집</span><span>보기</span><span>윈도우</span>
+          <span class="sp"></span>
+          <span class="si" id="mbStatus"><span class="ico"></span><span id="mbText"></span></span>
+          <span id="mbClock">10월 15일 (목) 오후 7:42</span>
+        </div>
+        <div class="menu" id="menu" hidden></div>
+
+        <!-- browser with e-book viewer -->
+        <div class="win inactive" id="browser">
+          <div class="tb"><div class="tl"><i></i><i></i><i></i></div><div class="url">books.example.com/viewer/sea-crossing</div></div>
+          <div class="viewerbar"><span>바다를 건너는 법</span><span id="vbPage">1 / 12</span></div>
+          <div class="viewer"><div class="bookpage" id="bookpage"></div><span class="navhint">→ 키로 다음 페이지</span></div>
+        </div>
+
+        <!-- other app (focus-loss target) -->
+        <div class="win inactive" id="notes">
+          <div class="tb"><div class="tl"><i></i><i></i><i></i></div><div class="ttl">메모</div></div>
+          <div class="body">읽을 책 목록<br>· 바다를 건너는 법<br>· 겨울 정원<br><span style="color:#8e8e93">캡처 중 이 창을 클릭하면 포커스 이탈 상황이 재현됩니다.</span></div>
+        </div>
+
+        <!-- PageSnap: onboarding -->
+        <div class="win ps" id="onboard" hidden>
+          <div class="tb"><div class="tl"><i></i><i></i><i></i></div><div class="ttl">PageSnap 시작하기</div></div>
+          <div class="psbody">
+            <div>
+              <div style="font-size:17px;font-weight:700">두 가지 권한이 필요합니다</div>
+              <div class="sub" style="margin-top:3px">권한은 시스템 설정 &gt; 개인정보 보호 및 보안에서 허용합니다. 모든 처리는 이 Mac 안에서만 이루어집니다.</div>
+            </div>
+            <div class="grp">
+              <div class="row perm"><div class="pi">▣</div><div class="tx"><div class="lbl">화면 및 시스템 오디오 기록</div><div class="sub">책 페이지를 캡처하는 데 사용합니다.</div></div><span id="pScreen"></span></div>
+              <div class="row perm"><div class="pi">⌨</div><div class="tx"><div class="lbl">손쉬운 사용</div><div class="sub">브라우저에 다음 페이지 키를 보내는 데 사용합니다.</div></div><span id="pAx"></span></div>
+              <div class="row perm"><div class="pi">◔</div><div class="tx"><div class="lbl">알림 <span class="sub">(선택)</span></div><div class="sub">캡처 완료와 일시정지를 알려 줍니다.</div></div><span class="ok-chip">허용됨</span></div>
+            </div>
+            <div class="sub">화면 기록 권한은 허용한 뒤 앱을 다시 시작해야 적용될 수 있습니다.</div>
+            <div class="foot"><button class="btn" id="btnRelaunch">앱 다시 시작</button><button class="btn blue big" id="btnContinue" disabled>계속</button></div>
+          </div>
+        </div>
+
+        <!-- PageSnap: main settings -->
+        <div class="win ps" id="mainw" hidden>
+          <div class="tb"><div class="tl"><i></i><i></i><i></i></div><div class="ttl">PageSnap</div></div>
+          <div class="psbody" style="position:relative">
+            <div class="toast" id="mainToast" hidden></div>
+            <div class="gh">캡처 대상</div>
+            <div class="grp">
+              <div class="row"><span class="lbl">디스플레이</span>
+                <select class="pop" id="selDisplay"><option value="0">내장 Retina 디스플레이 · 1512×982</option><option value="1">LG UltraFine 5K · 2560×1440</option></select></div>
+              <div class="row" style="align-items:flex-start;padding-block:10px">
+                <div style="display:flex;flex-direction:column;gap:6px">
+                  <span class="lbl">캡처 영역</span>
+                  <span class="sub" id="regionText"></span>
+                  <div style="display:flex;gap:6px;margin-top:2px"><button class="btn" id="btnRegion">영역 지정…</button><button class="btn" id="btnFull">전체화면</button></div>
+                </div>
+                <div class="mini" id="mini"><div class="bw" style="left:6px;top:6px;width:73px;height:57px"></div><div class="r" id="miniR"></div></div>
+              </div>
+            </div>
+            <div class="gh">페이지 넘김</div>
+            <div class="grp">
+              <div class="row"><span class="lbl">넘김 키</span>
+                <div style="display:flex;gap:6px;align-items:center"><div class="seg" id="segKey"></div><button class="btn" id="btnRecord">직접 입력</button></div></div>
+              <div class="row"><div><div class="lbl">넘김 후 대기</div><div class="sub" id="waitText"></div></div><button class="btn" id="btnAdv">고급 설정…</button></div>
+            </div>
+            <div class="gh">출력</div>
+            <div class="grp">
+              <div class="row"><span class="lbl">저장 위치</span><span style="display:flex;gap:8px;align-items:center"><span class="sub">~/Documents/PageSnap</span><button class="btn">변경…</button></span></div>
+              <div class="row"><span class="lbl">PDF 화질</span><div class="seg" id="segQ1"></div></div>
+              <div class="row"><span class="lbl">중지 단축키</span><span style="display:flex;gap:8px;align-items:center"><span style="font-weight:600">⌃⌥⌘S</span><button class="btn">변경</button></span></div>
+            </div>
+            <div class="foot">
+              <span class="perm-ok">● 화면 기록 허용됨 · ● 손쉬운 사용 허용됨</span>
+              <button class="btn blue big" id="btnStart">캡처 시작</button>
+            </div>
+            <div class="dim" id="advDim" hidden></div>
+            <div class="sheet" id="advSheet" hidden>
+              <div style="font-weight:700">고급 설정</div>
+              <div class="grp">
+                <div class="row"><span class="lbl">최소 대기</span><span><input class="num" id="advMin" type="number" step="0.1" min="0.1" value="0.3"> 초</span></div>
+                <div class="row"><span class="lbl">최대 대기</span><span><input class="num" id="advMax" type="number" step="0.5" min="1" value="5"> 초</span></div>
+                <div class="row"><span class="lbl">마지막 페이지 확인 재시도</span><span><input class="num" id="advRetry" type="number" min="0" max="5" value="2"> 회</span></div>
+                <div class="row"><span class="lbl">최대 캡처 장수</span><span><input class="num" id="advMaxP" type="number" min="1" value="2000"> 장</span></div>
+                <div class="row"><span class="lbl">시작 카운트다운</span><span><input class="num" id="advCd" type="number" min="3" max="10" value="5"> 초</span></div>
+              </div>
+              <div class="sub">넘긴 뒤 화면이 0.15초 간격으로 2회 연속 변하지 않으면 캡처합니다. 최대 대기를 넘기면 그 시점 화면을 캡처합니다.</div>
+              <div style="display:flex;justify-content:flex-end;gap:8px"><button class="btn" id="advReset">기본값</button><button class="btn blue" id="advDone">완료</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PageSnap: completion -->
+        <div class="win ps" id="complete" hidden>
+          <div class="tb"><div class="tl"><i></i><i></i><i></i></div><div class="ttl">캡처 완료</div></div>
+          <div class="psbody">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+              <div><div style="font-size:17px;font-weight:700"><span id="cCount">12</span>장 캡처됨</div><div class="sub" id="cMeta"></div></div>
+              <span class="chip" id="cReason"></span>
+            </div>
+            <div class="grp"><div class="row" style="justify-content:center;padding:12px">
+              <div class="thumbs">
+                <div class="th"><div class="thbox" id="thFirst"></div><span class="sub" id="thFirstL">첫 페이지</span></div>
+                <div class="th" style="justify-content:center"><span class="sub" style="font-size:20px;color:#b0b0b6">…</span></div>
+                <div class="th"><div class="thbox" id="thLast"></div><span class="sub" id="thLastL">마지막 페이지</span></div>
+              </div>
+            </div></div>
+            <div class="grp">
+              <div class="row"><span class="lbl">제외할 캡처</span>
+                <span style="display:flex;gap:14px"><span class="stepper">앞 <button id="fM">−</button><b id="fV">0</b><button id="fP">+</button>장</span><span class="stepper">뒤 <button id="bM">−</button><b id="bV">0</b><button id="bP">+</button>장</span></span></div>
+              <div class="row"><span class="lbl">파일 이름</span><span><input class="txt" id="fname" value="바다를 건너는 법"> <span class="sub">.pdf</span></span></div>
+              <div class="row"><span class="lbl">저장 위치</span><span class="sub">~/Documents/PageSnap</span></div>
+              <div class="row"><span class="lbl">PDF 화질</span><div class="seg" id="segQ2"></div></div>
+              <div class="row"><span class="sub" id="cInclude"></span><span class="sub" id="cSize"></span></div>
+            </div>
+            <div class="foot" id="cFoot">
+              <button class="btn red" id="btnDiscard">폐기</button>
+              <button class="btn blue big" id="btnMake">PDF 생성</button>
+            </div>
+            <div class="foot" id="cConfirm" hidden>
+              <span class="lbl">캡처한 <b id="cfN"></b>장을 삭제할까요? 되돌릴 수 없습니다.</span>
+              <span style="display:flex;gap:6px"><button class="btn" id="cfNo">취소</button><button class="btn blue" id="cfYes" style="background:#d70015">삭제</button></span>
+            </div>
+            <div class="foot" id="cProg" hidden>
+              <div class="prog"><i id="progBar"></i></div><span class="sub" id="progText" style="min-width:110px;text-align:right"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- region overlay -->
+        <div id="region" hidden>
+          <div class="sel" id="rSel"></div>
+          <div class="size" id="rSize"></div>
+          <div class="hint" id="rHint">드래그해서 책 본문 영역을 선택하세요 <span style="color:#aaa">Enter 확정 · Esc 취소</span><button class="btn" id="rCancel">취소</button><button class="btn blue" id="rOk">확정</button></div>
+        </div>
+
+        <div class="cap-outline" id="capOutline" hidden><span>캡처 영역 (시뮬레이션에서만 표시)</span></div>
+        <div class="flash" id="flash"></div>
+
+        <div id="hud" hidden><div class="big" id="hudN">5</div><div class="m" id="hudM"></div><div class="s" id="hudS"></div></div>
+
+        <div id="banner" hidden><div class="bi"></div><div style="min-width:0;flex:1"><div class="bt" id="bnT"></div><div class="bm" id="bnM"></div><div class="ba" id="bnA"></div></div></div>
+      </div>
+    </div>
+
+    <aside class="panel">
+      <div class="card">
+        <h3>현재 화면</h3>
+        <h2 id="infoTitle"></h2>
+        <p id="infoBody"></p>
+        <div class="specs" id="infoSpecs"></div>
+      </div>
+      <div class="card">
+        <h3>시나리오 조작</h3>
+        <div class="actions" id="scen"></div>
+        <div class="speed" style="margin-top:10px">진행 속도 <button data-sp="1">1×</button><button data-sp="2">2×</button><button data-sp="4">4×</button></div>
+      </div>
+      <div class="card">
+        <h3>앱 내부 로그</h3>
+        <div class="log" id="log" aria-live="polite"></div>
+      </div>
+    </aside>
+  </div>
+
+  <section class="card confirm">
+    <h3>확정이 필요한 기본값</h3>
+    <p>시뮬레이션에 적용된 기본값입니다. 변경을 원하시는 항목을 알려 주시면 반영하겠습니다.</p>
+    <div class="confirm-wrap"><table>
+      <thead><tr><th>항목</th><th>기본값</th><th>설명</th></tr></thead>
+      <tbody>
+        <tr><td>시작 카운트다운</td><td class="v">5초</td><td>이 시간 안에 브라우저의 책 본문을 클릭해야 합니다. 클릭하지 않으면 시작을 취소합니다.</td></tr>
+        <tr><td>재개 카운트다운</td><td class="v">3초</td><td>일시정지 후 재개 시 PageSnap이 브라우저를 다시 앞으로 가져온 뒤 시작합니다.</td></tr>
+        <tr><td>화면 안정화</td><td class="v">최소 0.3초 / 최대 5초</td><td>0.15초 간격으로 2회 연속 변화가 없으면 캡처합니다.</td></tr>
+        <tr><td>마지막 페이지 확인</td><td class="v">재시도 2회</td><td>화면이 그대로면 키를 2번 더 보내 확인한 뒤 종료합니다. 중복 페이지는 저장하지 않습니다.</td></tr>
+        <tr><td>최대 캡처 장수</td><td class="v">2000장</td><td>예상치 못한 무한 반복을 막는 안전장치입니다.</td></tr>
+        <tr><td>중지 단축키</td><td class="v">⌃⌥⌘S</td><td>어느 앱이 앞에 있어도 동작합니다.</td></tr>
+        <tr><td>PDF 화질</td><td class="v">높음 (JPEG 90%)</td><td>보통 75%, 무손실(PNG) 중 선택. 페이지 크기는 캡처 영역 비율 그대로입니다.</td></tr>
+        <tr><td>저장 위치</td><td class="v">~/Documents/PageSnap</td><td>PDF 생성 후 임시 캡처 이미지는 자동 삭제됩니다.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+</div>
+
+<script>
+(function(){
+const $=id=>document.getElementById(id);
+const TOTAL=12, PT=1.512, SCALE2=2; // display pt per stage px, Retina factor
+const DEF_REGION={x:215,y:124,w:350,h:460};
+const KEYS=['→','↓','Space','PgDn'];
+const QUAL={high:{label:'높음',mb:.52},medium:{label:'보통',mb:.34},lossless:{label:'무손실',mb:2.6}};
+const DEF_ADV={min:.3,max:5,retry:2,maxPages:2000,cd:5};
+const S={state:'onboarding',perms:{screen:false,ax:false},front:'PageSnap',target:null,page:1,count:0,saved:[],retry:0,
+  speed:2,key:'→',quality:'high',region:{...DEF_REGION},full:false,adv:{...DEF_ADV},reason:null,clock:0,start:0,
+  resume:null,flaky:false,exF:0,exB:0,recording:false};
+let token=0;
+
+/* ---------- book content ---------- */
+const PARA=['항구의 새벽은 언제나 소금 냄새로 시작되었다. 선창에 매어 둔 배들이 낮게 삐걱거리는 소리를 들으며 그는 오래된 해도를 다시 펼쳤다.',
+ '바람은 북서쪽에서 불어왔고, 물결은 생각보다 높았다. 출항을 하루 미룰지 고민했지만 결국 그는 밧줄을 풀기로 했다.',
+ '바다를 건너는 일은 거리를 줄이는 일이 아니라 시간을 견디는 일이라는 것을, 그는 세 번째 항해에서야 배웠다.',
+ '해가 기울자 수평선은 흐릿해졌다. 나침반의 바늘만이 흔들림 없이 한 방향을 가리키고 있었다.',
+ '밤의 바다에서는 소리가 멀리 간다. 먼 곳의 등대가 깜빡일 때마다 그는 지나온 항구들의 이름을 하나씩 불러 보았다.',
+ '기록은 짧을수록 좋았다. 풍향, 풍속, 위치, 그리고 그날 본 새의 이름. 그것만으로도 하루는 충분히 설명되었다.'];
+const CH={2:['1장','출항 준비'],6:['2장','긴 밤의 항로'],10:['3장','다시, 육지']};
+function pageHTML(n){
+  if(n===1) return '<div class="pg cover"><div class="k">ESSAY</div><div class="t">바다를<br>건너는 법</div><div class="a">한서윤 지음</div></div>';
+  if(n===TOTAL) return '<div class="pg end"><div style="font-size:15px;margin-bottom:14px">— 끝 —</div><div style="font-size:10.5px;color:#8b7f68;line-height:1.9">바다를 건너는 법<br>초판 1쇄 2026년 3월<br>지은이 한서윤</div><div class="fn">'+n+'</div></div>';
+  let h='<div class="pg">';
+  if(CH[n]) h+='<div class="chap">'+CH[n][0]+'</div><h4>'+CH[n][1]+'</h4>';
+  const k=CH[n]?3:5;
+  for(let i=0;i<k;i++) h+='<p>'+PARA[(n*2+i)%PARA.length]+'</p>';
+  return h+'<div class="fn">'+n+'</div></div>';
+}
+function setPage(n){S.page=n;$('bookpage').innerHTML=pageHTML(n);$('vbPage').textContent=n+' / '+TOTAL;}
+
+/* ---------- utils ---------- */
+const pad=n=>String(n).padStart(4,'0');
+const fmtT=ms=>{const s=Math.floor(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+function sleep(ms,tk){return new Promise((res,rej)=>setTimeout(()=>{if(tk!==token)return rej('cancel');S.clock+=ms;res();},ms/S.speed));}
+function log(msg,cls){const el=$('log');const line=document.createElement('div');
+  line.innerHTML='<span class="t">['+fmtT(S.clock).padStart(5,' ')+'.'+String(Math.floor(S.clock%1000/100))+']</span> '+(cls?'<span class="'+cls+'">':'')+msg+(cls?'</span>':'');
+  el.appendChild(line);while(el.children.length>120)el.removeChild(el.firstChild);el.scrollTop=el.scrollHeight;}
+function regionPx(r){return [Math.round(r.w*PT*SCALE2),Math.round(r.h*PT*SCALE2)];}
+function activeRegion(){return S.full?{x:0,y:0,w:1000,h:625}:S.region;}
+
+/* ---------- banner ---------- */
+let bannerTimer=null;
+function banner(t,m,actions,auto){$('bnT').textContent=t;$('bnM').textContent=m;const a=$('bnA');a.innerHTML='';
+  (actions||[]).forEach(([lab,fn,blue])=>{const b=document.createElement('button');b.className='btn'+(blue?' blue':'');b.textContent=lab;b.onclick=e=>{e.stopPropagation();fn();};a.appendChild(b);});
+  a.hidden=!(actions&&actions.length);$('banner').hidden=false;clearTimeout(bannerTimer);
+  if(auto) bannerTimer=setTimeout(()=>{$('banner').hidden=true;},auto);}
+function hideBanner(){$('banner').hidden=true;clearTimeout(bannerTimer);}
+
+/* ---------- front app ---------- */
+function setFront(app){
+  S.front=app;$('mbApp').textContent=app==='Safari'?'Safari':app==='메모'?'메모':'PageSnap';
+  $('browser').classList.toggle('inactive',app!=='Safari');$('notes').classList.toggle('inactive',app!=='메모');
+  if(S.state==='countdown'&&!S.isResume)$('hudS').textContent=app==='PageSnap'?'아직 브라우저가 활성화되지 않았습니다':'✓ '+app+' 활성화됨 · 중지: ⌃⌥⌘S';
+  if(S.state==='capturing'&&S.target&&app!==S.target){log(S.front+' 앱이 활성화됨 → 대상 앱('+S.target+')과 다름','warn');pause('focus');}
+}
+
+/* ---------- capture engine ---------- */
+async function stabilize(tk,changed){
+  await sleep(S.adv.min*1000,tk);
+  const seq=changed?[.142,.031,.004,.002]:[.001,.000];
+  const shown=[];let t=S.adv.min;
+  for(const d of seq){await sleep(150,tk);t+=.15;shown.push(d.toFixed(3));}
+  log('안정화 샘플 '+shown.join(' → ')+' ✓ 안정 ('+t.toFixed(2)+'초)');
+}
+async function sendKey(tk){
+  if(S.front!==S.target){log('키 전송 직전 포커스 확인: '+S.front+' ≠ '+S.target,'warn');pause('focus');throw 'cancel';}
+  log('넘김 키 '+S.key+' 전송 → '+S.target,'key');
+  if(S.flaky){S.flaky=false;S.resume={type:'stabilize',changed:false};return false;}
+  if(S.page<TOTAL){const bp=$('bookpage');bp.classList.add('turn');await sleep(180,tk);setPage(S.page+1);bp.classList.remove('turn');S.resume={type:'stabilize',changed:true};return true;}
+  S.resume={type:'stabilize',changed:false};return false;
+}
+async function capture(tk){
+  const r=activeRegion(),f=$('flash');Object.assign(f.style,{left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px'});
+  f.classList.remove('go');void f.offsetWidth;f.classList.add('go');
+  S.count++;S.saved.push(S.page);const [w,h]=regionPx(r);
+  log('캡처 #'+S.count+' 저장 · '+pad(S.count)+'.png ('+w+'×'+h+')','ok');
+  S.resume={type:'key'};renderMenubar();await sleep(150,tk);
+}
+async function runLoop(tk){
+  try{
+    let changed;
+    const rp=S.resume||{type:'stabilize',changed:true};
+    if(rp.type==='key') changed=await sendKey(tk); else changed=rp.changed;
+    while(true){
+      await stabilize(tk,changed);
+      if(S.count>0&&!changed){
+        log('직전 캡처와 비교: 차이 0.001 → 동일','warn');
+        if(S.retry<S.adv.retry){S.retry++;log('넘김이 안 됐을 수 있음 → 1초 후 키 재전송 ('+S.retry+'/'+S.adv.retry+')','warn');
+          await sleep(1000,tk);changed=await sendKey(tk);continue;}
+        log('재시도 후에도 동일 → 마지막 페이지로 판단, 중복 이미지는 저장하지 않음','ok');return finish('last');
+      }
+      if(S.count>0) log('직전 캡처와 비교: 차이 '+(0.09+((S.page*37)%17)/100).toFixed(3)+' → 새 페이지');
+      await capture(tk);S.retry=0;
+      if(S.count>=S.adv.maxPages){log('최대 캡처 장수 도달','warn');return finish('limit');}
+      changed=await sendKey(tk);
+    }
+  }catch(e){if(e!=='cancel')throw e;}
+}
+
+/* ---------- state transitions ---------- */
+function go(state){S.state=state;closeMenu();render();}
+function cancelRun(){token++;}
+function resetSession(){cancelRun();S.page=1;setPage(1);S.count=0;S.saved=[];S.retry=0;S.resume=null;S.reason=null;S.target=null;S.flaky=false;S.exF=0;S.exB=0;}
+
+function startCountdown(sec,isResume){
+  cancelRun();const tk=token;hideBanner();go('countdown');S.isResume=isResume;
+  if(isResume){setFront(S.target);log('재개: '+S.target+' 앱을 앞으로 가져옴, '+sec+'초 후 재개');}
+  else{setFront('PageSnap');log('캡처 준비: 창 숨김, '+sec+'초 카운트다운 시작');}
+  let n=sec;
+  const tick=async()=>{
+    try{
+      while(n>0){$('hudN').textContent=n;
+        $('hudM').textContent=isResume?'곧 캡처를 재개합니다':'브라우저의 책 본문을 클릭하세요';
+        $('hudS').textContent=isResume?'중지: ⌃⌥⌘S':(S.front==='PageSnap'?'아직 브라우저가 활성화되지 않았습니다':'✓ '+S.front+' 활성화됨 · 중지: ⌃⌥⌘S');
+        await sleep(1000,tk);n--;}
+      if(!isResume){
+        if(S.front==='PageSnap'){log('카운트다운 종료 시 PageSnap이 최전면 → 시작 취소','err');go('main');
+          showToast('브라우저가 활성화되지 않아 시작을 취소했습니다. 카운트다운 중에 책 본문을 클릭해 주세요.');return;}
+        S.target=S.front;S.start=S.clock;log('대상 앱 고정: '+S.target+' (이 앱 외에는 키를 보내지 않음)');
+        log('전역 단축키 ⌃⌥⌘S 등록');
+      }
+      go('capturing');runLoop(token);
+    }catch(e){if(e!=='cancel')throw e;}
+  };
+  tick();
+}
+function pause(reason){
+  cancelRun();go('paused');setFront2();
+  const msg=reason==='focus'?'다른 앱이 활성화되어 일시정지했습니다. 키가 다른 앱으로 전달되는 것을 막기 위함입니다.':'사용자가 일시정지했습니다.';
+  log('일시정지 ('+(reason==='focus'?'포커스 이탈':'사용자')+') · 지금까지 '+S.count+'장','warn');
+  banner('캡처 일시정지됨 · '+S.count+'장',msg,[['재개',()=>startCountdown(3,true),true],['중지 및 완료',()=>finish('user')]]);
+}
+function setFront2(){$('mbApp').textContent=S.front;}
+function finish(reason){
+  cancelRun();S.reason=reason;hideBanner();
+  log('캡처 종료 ('+({last:'마지막 페이지 감지',user:'사용자 중지',limit:'최대 장수 도달'}[reason])+') · 총 '+S.count+'장','ok');
+  log('전역 단축키 해제');
+  S.front='PageSnap';$('mbApp').textContent='PageSnap';$('browser').classList.add('inactive');$('notes').classList.add('inactive');
+  go('finished');
+}
+function showToast(t,ok){const el=$('mainToast');el.textContent=t;el.className='toast'+(ok?' okt':'');el.hidden=false;}
+async function exportPDF(){
+  cancelRun();const tk=token;go('exporting');
+  const pages=S.saved.slice(S.exF,S.saved.length-S.exB);const name=($('fname').value||'제목 없음')+'.pdf';
+  log('PDF 생성 시작: '+pages.length+'페이지, 화질 '+QUAL[S.quality].label);
+  try{
+    for(let i=1;i<=pages.length;i++){$('progBar').style.width=(i/pages.length*100)+'%';$('progText').textContent='PDF 생성 중 '+i+' / '+pages.length;await sleep(140,tk);}
+    const size=(pages.length*QUAL[S.quality].mb).toFixed(1);
+    log('저장 완료: ~/Documents/PageSnap/'+name+' ('+size+'MB)','ok');
+    log('임시 폴더 삭제: ~/Library/Caches/PageSnap/session-20261015-194210/');
+    resetSession();go('main');
+    showToast('마지막 PDF: '+name+' ('+size+'MB)',true);
+    banner('PDF 저장 완료',name+' · '+pages.length+'페이지 · '+size+'MB',[['Finder에서 보기',()=>{hideBanner();log('Finder에서 파일 표시');},true]],7000);
+  }catch(e){if(e!=='cancel')throw e;}
+}
+
+/* ---------- rendering ---------- */
+const STEPS=[['onboarding','권한 안내'],['main','메인 설정'],['region','영역 지정'],['countdown','카운트다운'],['capturing','캡처 진행'],['paused','일시정지'],['finished','완료 화면'],['exporting','PDF 생성']];
+const INFO={
+ onboarding:['권한 안내','최초 실행 시 표시됩니다. 두 권한이 모두 허용되어야 [계속]이 활성화되며, 허용 상태는 1초마다 자동으로 다시 확인합니다.',['F1']],
+ main:['메인 설정','디스플레이와 캡처 영역, 넘김 키, 출력 화질을 정한 뒤 캡처를 시작합니다. 모든 설정은 앱을 다시 열어도 유지되고, 캡처 영역은 디스플레이별로 따로 저장됩니다.',['F2','F3','F4','F5','F8','F15']],
+ region:['영역 지정','선택한 디스플레이 전체에 반투명 오버레이가 덮입니다. 드래그해 책 본문만 선택하면 메뉴바, 브라우저 탭, 뷰어 도구 막대가 PDF에서 빠집니다. 실제 픽셀 크기(Retina 2배)를 함께 표시합니다.',['F3']],
+ countdown:['카운트다운','PageSnap 창이 사라지고 화면 중앙에 카운트다운이 뜹니다. HUD는 클릭을 통과시키므로 그대로 브라우저의 책 본문을 클릭하면 됩니다. 끝날 때 맨 앞에 있는 앱이 캡처 대상으로 고정됩니다.',['F9']],
+ capturing:['캡처 진행','앱 창 없이 메뉴바에 진행 장수만 표시됩니다. 넘길 때마다 화면이 멈출 때까지 기다린 뒤 캡처하고, 화면이 그대로면 키를 재전송해 확인한 다음 마지막 페이지로 판단해 종료합니다. 메뉴바 아이콘을 누르면 메뉴가 열립니다.',['F5','F6','F7','F8','F10']],
+ paused:['일시정지','캡처 중 다른 앱이 앞으로 오면 즉시 멈춥니다. 재개하면 PageSnap이 브라우저를 다시 앞으로 가져온 뒤 3초 후에 이어서 진행합니다. 일시정지 상태에서도 지금까지 캡처분으로 완료할 수 있습니다.',['F9','F7']],
+ finished:['완료 화면','첫 페이지와 마지막 페이지를 썸네일로 확인하고, 마지막의 광고·안내 화면처럼 불필요한 앞뒤 캡처를 장수로 제외할 수 있습니다. 화질을 바꾸면 예상 용량이 바로 갱신됩니다.',['F11','F12','F13']],
+ exporting:['PDF 생성','한 페이지씩 기록하므로 수백 장도 메모리 사용량이 일정합니다. 완료되면 알림이 뜨고 임시 캡처 이미지는 삭제됩니다.',['F12','F13','F14']]};
+function renderSteps(){const el=$('steps');el.innerHTML='';const cur=S.state==='exporting'?'exporting':S.state;
+  STEPS.forEach(([k,l],i)=>{const b=document.createElement('button');b.innerHTML='<span class="n">'+(i+1)+'</span>'+l;if(k===cur)b.className='on';b.onclick=()=>jump(k);el.appendChild(b);});}
+function renderMenubar(){
+  const t=$('mbText'),ico=$('mbStatus').querySelector('.ico,.dot');let html='<span class="ico"></span>';
+  if(S.state==='capturing') html='<span class="dot"></span>'+S.count;
+  else if(S.state==='paused') html='<span class="dot pause"></span>'+S.count;
+  else if(S.state==='countdown') html='<span class="ico"></span>대기';
+  $('mbStatus').innerHTML=html;
+}
+function renderMain(){
+  const r=activeRegion(),[w,h]=regionPx(r);
+  $('regionText').textContent=(S.full?'전체화면 · ':'')+Math.round(r.w*PT)+'×'+Math.round(r.h*PT)+' pt · '+w+'×'+h+' px';
+  const k=.128;Object.assign($('miniR').style,{left:r.x*k+'px',top:r.y*k+'px',width:r.w*k+'px',height:r.h*k+'px'});
+  const sk=$('segKey');sk.innerHTML='';const keys=KEYS.includes(S.key)?KEYS:[...KEYS,S.key];
+  keys.forEach(key=>{const b=document.createElement('button');b.textContent=key;if(key===S.key)b.className='on';b.onclick=()=>{S.key=key;renderMain();log('넘김 키 변경: '+key);};sk.appendChild(b);});
+  $('btnRecord').textContent=S.recording?'키를 누르세요…':'직접 입력';
+  $('waitText').textContent='화면 안정화 감지 · 최소 '+S.adv.min+'초 / 최대 '+S.adv.max+'초';
+  renderQ('segQ1');
+}
+function renderQ(id){const el=$(id);el.innerHTML='';Object.entries(QUAL).forEach(([k,v])=>{const b=document.createElement('button');b.textContent=v.label;if(k===S.quality)b.className='on';
+  b.onclick=()=>{S.quality=k;renderMain();renderComplete();};el.appendChild(b);});}
+function renderComplete(){
+  if(!(S.state==='finished'||S.state==='exporting'))return;
+  const n=S.saved.length,inc=Math.max(0,n-S.exF-S.exB);
+  $('cCount').textContent=n;
+  const [w,h]=regionPx(activeRegion());
+  $('cMeta').textContent='소요 시간 '+fmtT(S.clock-S.start)+' · '+w+'×'+h+' px';
+  const rc=$('cReason');rc.textContent={last:'마지막 페이지 감지',user:'사용자 중지',limit:'최대 장수 도달'}[S.reason]||'';rc.className='chip'+(S.reason==='last'?'':' user');
+  const first=S.saved[S.exF],last=S.saved[n-1-S.exB];
+  $('thFirst').innerHTML=first?pageHTML(first):'';$('thLast').innerHTML=last?pageHTML(last):'';
+  $('thFirstL').textContent=first?'#'+(S.exF+1)+' 첫 페이지':'—';$('thLastL').textContent=last?'#'+(n-S.exB)+' 마지막 페이지':'—';
+  $('fV').textContent=S.exF;$('bV').textContent=S.exB;
+  $('cInclude').textContent=inc?'PDF에 포함: '+(S.exF+1)+'–'+(n-S.exB)+'번 캡처 ('+inc+'페이지)':'포함할 페이지가 없습니다';
+  $('cSize').textContent='예상 용량 약 '+(inc*QUAL[S.quality].mb).toFixed(1)+'MB';
+  $('btnMake').disabled=!inc;$('cfN').textContent=n;renderQ('segQ2');
+  const ex=S.state==='exporting';$('cProg').hidden=!ex;$('cFoot').hidden=ex||!$('cConfirm').hidden;if(ex)$('cConfirm').hidden=true;
+}
+function renderPerms(){
+  const p=(id,ok,key)=>{const el=$(id);el.innerHTML='';if(ok){el.innerHTML='<span class="ok-chip">허용됨</span>';return;}
+    const b=document.createElement('button');b.className='btn';b.textContent=S['pending'+key]?'시스템 설정에서 허용 대기…':'시스템 설정 열기';
+    b.onclick=()=>{S['pending'+key]=true;renderPerms();log((key==='S'?'화면 기록':'손쉬운 사용')+' 설정 화면 열기 → 사용자 허용 대기');
+      setTimeout(()=>{S.perms[key==='S'?'screen':'ax']=true;S['pending'+key]=false;log((key==='S'?'화면 기록':'손쉬운 사용')+' 권한 허용 확인','ok');renderPerms();},700/S.speed*2);};el.appendChild(b);};
+  p('pScreen',S.perms.screen,'S');p('pAx',S.perms.ax,'A');$('btnContinue').disabled=!(S.perms.screen&&S.perms.ax);
+}
+function renderInfo(){const k=S.state;const [t,b,specs]=INFO[k];$('infoTitle').textContent=t;$('infoBody').textContent=b;
+  $('infoSpecs').innerHTML=specs.map(s=>'<span class="spec">'+s+'</span>').join('');
+  const sc=$('scen');sc.innerHTML='';const add=(lab,fn,primary)=>{const b=document.createElement('button');b.className='ctl'+(primary?' primary':'');b.innerHTML=lab;b.onclick=fn;sc.appendChild(b);};
+  if(k==='onboarding') add('두 권한 모두 허용한 상태로 만들기',()=>{S.perms.screen=S.perms.ax=true;log('권한 허용 확인','ok');renderPerms();},true);
+  if(k==='main'){add('캡처 시작',()=>startCountdown(S.adv.cd,false),true);add('영역 지정 열기',openRegion);}
+  if(k==='region'){add('기본 영역(책 본문)으로 확정',()=>{S.region={...DEF_REGION};S.full=false;closeRegion(true);},true);}
+  if(k==='countdown'&&!S.isResume){add('브라우저 책 본문 클릭',()=>{setFront('Safari');},true);add('클릭하지 않고 기다리기 (시작 취소 확인)',()=>{});}
+  if(k==='capturing'){add('메모 앱 클릭 → 포커스 이탈',()=>setFront('메모'),true);add('<kbd>⌃⌥⌘S</kbd> 눌러 중지',()=>{log('전역 단축키 ⌃⌥⌘S 입력','key');finish('user');});
+    add('다음 넘김 1회 실패시키기 (재시도 확인)',()=>{S.flaky=true;log('[시뮬레이션] 다음 넘김 키가 무시되도록 설정','warn');});}
+  if(k==='paused'){add('재개',()=>startCountdown(3,true),true);add('중지 및 완료',()=>finish('user'));}
+  if(k==='finished'){add('PDF 생성',()=>exportPDF(),true);add('뒤 1장 제외해 보기',()=>{S.exB=Math.min(S.exB+1,S.saved.length-S.exF-1);renderComplete();});}
+  if(k==='exporting') add('처음부터 다시 보기',()=>jump('main'));
+  document.querySelectorAll('.speed button').forEach(b=>b.classList.toggle('on',+b.dataset.sp===S.speed));
+}
+function render(){
+  const st=S.state;
+  $('onboard').hidden=st!=='onboarding';$('mainw').hidden=st!=='main';
+  $('complete').hidden=!(st==='finished'||st==='exporting');$('region').hidden=st!=='region';$('hud').hidden=st!=='countdown';
+  const showOutline=st==='capturing'||st==='paused'||st==='countdown';$('capOutline').hidden=!showOutline;
+  if(showOutline){const r=activeRegion();Object.assign($('capOutline').style,{left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px'});}
+  if(st!=='main'){$('advSheet').hidden=true;$('advDim').hidden=true;}
+  if(st==='onboarding'||st==='main'||st==='finished'||st==='exporting'){S.front='PageSnap';$('mbApp').textContent='PageSnap';$('browser').classList.add('inactive');$('notes').classList.add('inactive');}
+  renderSteps();renderMenubar();renderInfo();renderPerms();renderMain();renderComplete();
+}
+
+/* ---------- region selector ---------- */
+let draft=null;
+function openRegion(){draft={...activeRegion()};go('region');drawRegion();log('영역 지정 오버레이 표시 (내장 Retina 디스플레이)');}
+function drawRegion(){const r=draft;Object.assign($('rSel').style,{left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px'});
+  const [w,h]=regionPx(r);const sz=$('rSize');sz.textContent=w+' × '+h+' px';sz.style.left=r.x+'px';sz.style.top=Math.min(r.y+r.h+6,600)+'px';}
+function closeRegion(ok){if(ok&&draft){if(draft.w>20&&draft.h>20){S.region={...draft};S.full=false;const [w,h]=regionPx(S.region);log('캡처 영역 저장: '+w+'×'+h+' px','ok');}}
+  else log('영역 지정 취소');draft=null;go('main');}
+(function(){const ov=$('region');let s=null;
+  const pt=e=>{const o=$('stageOuter').getBoundingClientRect();const k=o.width/1000;return {x:Math.max(0,Math.min(1000,(e.clientX-o.left)/k)),y:Math.max(24,Math.min(625,(e.clientY-o.top)/k))};};
+  ov.addEventListener('pointerdown',e=>{if(e.target.closest('.hint'))return;s=pt(e);ov.setPointerCapture(e.pointerId);draft={x:s.x,y:s.y,w:0,h:0};drawRegion();});
+  ov.addEventListener('pointermove',e=>{if(!s)return;const p=pt(e);draft={x:Math.min(s.x,p.x),y:Math.min(s.y,p.y),w:Math.abs(p.x-s.x),h:Math.abs(p.y-s.y)};drawRegion();});
+  ov.addEventListener('pointerup',()=>{s=null;});
+  ov.addEventListener('dblclick',e=>{if(!e.target.closest('.hint'))closeRegion(true);});
+  $('rOk').onclick=()=>closeRegion(true);$('rCancel').onclick=()=>closeRegion(false);})();
+
+/* ---------- jumps ---------- */
+function jump(k){
+  cancelRun();hideBanner();$('mainToast').hidden=true;$('cConfirm').hidden=true;S.recording=false;
+  if(k==='onboarding'){resetSession();S.perms={screen:false,ax:false};go('onboarding');return;}
+  S.perms={screen:true,ax:true};
+  if(k==='main'){resetSession();go('main');return;}
+  if(k==='region'){resetSession();openRegion();return;}
+  if(k==='countdown'){resetSession();startCountdown(S.adv.cd,false);return;}
+  if(k==='capturing'){resetSession();S.target='Safari';S.start=S.clock;go('capturing');setFront('Safari');log('— 캡처 진행 화면으로 이동 —');runLoop(token);return;}
+  if(k==='paused'){resetSession();setPage(6);S.count=5;S.saved=[1,2,3,4,5];S.target='Safari';S.start=S.clock-9000;S.resume={type:'key'};S.state='capturing';S.front='메모';
+    $('browser').classList.add('inactive');$('notes').classList.remove('inactive');pause('focus');return;}
+  if(k==='finished'||k==='exporting'){resetSession();setPage(TOTAL);S.count=TOTAL;S.saved=Array.from({length:TOTAL},(_,i)=>i+1);S.start=S.clock-26000;finish('last');
+    if(k==='exporting')exportPDF();return;}
+}
+
+/* ---------- wiring ---------- */
+$('btnContinue').onclick=()=>{log('권한 확인 완료 → 메인 화면');go('main');};
+$('btnRelaunch').onclick=()=>log('앱 다시 시작 (권한 적용)');
+$('btnStart').onclick=()=>startCountdown(S.adv.cd,false);
+$('btnRegion').onclick=openRegion;
+$('btnFull').onclick=()=>{S.full=true;renderMain();log('캡처 영역: 전체화면');};
+$('btnRecord').onclick=()=>{S.recording=true;renderMain();};
+$('selDisplay').onchange=e=>log('디스플레이 변경: '+e.target.selectedOptions[0].text+' (시뮬레이션은 내장 디스플레이 기준)');
+$('btnAdv').onclick=()=>{$('advSheet').hidden=false;$('advDim').hidden=false;};
+$('advDone').onclick=()=>{const v=id=>parseFloat($(id).value);
+  S.adv={min:v('advMin')||.3,max:v('advMax')||5,retry:Math.max(0,Math.round(v('advRetry'))),maxPages:Math.max(1,Math.round(v('advMaxP'))),cd:Math.max(3,Math.round(v('advCd')))};
+  $('advSheet').hidden=true;$('advDim').hidden=true;renderMain();log('고급 설정 저장: 최소 '+S.adv.min+'s, 최대 '+S.adv.max+'s, 재시도 '+S.adv.retry+'회, 최대 '+S.adv.maxPages+'장');};
+$('advReset').onclick=()=>{$('advMin').value=.3;$('advMax').value=5;$('advRetry').value=2;$('advMaxP').value=2000;$('advCd').value=5;};
+$('browser').addEventListener('pointerdown',()=>{if(['countdown','capturing'].includes(S.state))setFront('Safari');});
+$('notes').addEventListener('pointerdown',()=>{if(['countdown','capturing'].includes(S.state))setFront('메모');});
+$('fM').onclick=()=>{S.exF=Math.max(0,S.exF-1);renderComplete();};
+$('fP').onclick=()=>{S.exF=Math.min(S.exF+1,S.saved.length-S.exB-1);renderComplete();};
+$('bM').onclick=()=>{S.exB=Math.max(0,S.exB-1);renderComplete();};
+$('bP').onclick=()=>{S.exB=Math.min(S.exB+1,S.saved.length-S.exF-1);renderComplete();};
+$('btnMake').onclick=exportPDF;
+$('btnDiscard').onclick=()=>{$('cConfirm').hidden=false;$('cFoot').hidden=true;};
+$('cfNo').onclick=()=>{$('cConfirm').hidden=true;$('cFoot').hidden=false;};
+$('cfYes').onclick=()=>{$('cConfirm').hidden=true;$('cFoot').hidden=false;log('캡처 '+S.saved.length+'장 폐기, 임시 폴더 삭제','warn');resetSession();go('main');showToast('캡처를 폐기했습니다.',true);};
+document.querySelectorAll('.speed button').forEach(b=>b.onclick=()=>{S.speed=+b.dataset.sp;renderInfo();});
+
+/* menu bar status menu */
+function closeMenu(){$('menu').hidden=true;$('mbStatus').classList.remove('open');}
+$('mbStatus').addEventListener('click',e=>{e.stopPropagation();const m=$('menu');if(!m.hidden){closeMenu();return;}
+  const items=[];const st=S.state;
+  if(st==='capturing'){items.push(['dim','캡처 중 · '+S.count+'장'],['dim','경과 '+fmtT(S.clock-S.start)+' · 대상: '+S.target],['hr'],['act','일시정지',()=>pause('user')],['act','중지 및 완료',()=>finish('user'),'⌃⌥⌘S']);}
+  else if(st==='paused'){items.push(['dim','일시정지됨 · '+S.count+'장'],['hr'],['act','재개',()=>startCountdown(3,true)],['act','중지 및 완료',()=>finish('user'),'⌃⌥⌘S']);}
+  else if(st==='countdown'){items.push(['dim','캡처 시작 대기 중'],['hr'],['act','시작 취소',()=>{cancelRun();log('시작 취소');go('main');}]);}
+  else items.push(['act','PageSnap 열기',()=>{}],['hr'],['act','PageSnap 종료',()=>{},'⌘Q']);
+  m.innerHTML='';items.forEach(([t,l,fn,sc])=>{if(t==='hr'){m.appendChild(document.createElement('hr'));return;}
+    const d=document.createElement('div');d.className='mi '+t;d.innerHTML='<span>'+l+'</span>'+(sc?'<span class="sc">'+sc+'</span>':'');if(fn)d.onclick=()=>{closeMenu();fn();};m.appendChild(d);});
+  const o=$('mbStatus');m.style.left=Math.min(o.offsetLeft-8,1000-244)+'px';m.hidden=false;o.classList.add('open');});
+document.addEventListener('click',e=>{if(!e.target.closest('#menu'))closeMenu();});
+
+document.addEventListener('keydown',e=>{
+  if(S.recording&&S.state==='main'){e.preventDefault();const map={ArrowRight:'→',ArrowLeft:'←',ArrowDown:'↓',ArrowUp:'↑',' ':'Space',PageDown:'PgDn',Enter:'Return'};
+    S.key=map[e.key]||e.key.toUpperCase();S.recording=false;renderMain();log('넘김 키 녹화: '+S.key);return;}
+  if(S.state==='region'){if(e.key==='Enter'){e.preventDefault();closeRegion(true);}else if(e.key==='Escape'){e.preventDefault();closeRegion(false);}}
+  if(e.ctrlKey&&e.altKey&&e.metaKey&&(e.code==='KeyS')&&(S.state==='capturing'||S.state==='paused')){e.preventDefault();log('전역 단축키 ⌃⌥⌘S 입력','key');finish('user');}
+});
+
+/* scale stage to container */
+const outer=$('stageOuter'),stage=$('stage');
+new ResizeObserver(()=>{stage.style.transform='scale('+(outer.clientWidth/1000)+')';}).observe(outer);
+
+setPage(1);render();log('PageSnap 실행 · 권한 상태 확인: 화면 기록 ✗, 손쉬운 사용 ✗');
+})();
+</script>
