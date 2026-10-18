@@ -68,6 +68,16 @@ final class FrameStore {
         try? writeMetadata()
     }
 
+    func updateMetadata(_ change: (inout SessionMetadata) -> Void) {
+        change(&metadata)
+        try? writeMetadata()
+    }
+
+    /// 다른 곳(PDF 가져오기)에서 폴더에 직접 쓴 프레임 파일을 다시 읽는다.
+    func reloadFromDisk() {
+        frames = Self.listFrames(in: directory)
+    }
+
     func deleteAll() {
         try? FileManager.default.removeItem(at: directory)
         frames = []

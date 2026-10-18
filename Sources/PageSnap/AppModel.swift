@@ -3,6 +3,7 @@ import ApplicationServices
 import Observation
 import PageSnapCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 메인 창에 표시할 화면.
 enum MainScreen {
@@ -17,6 +18,8 @@ struct Toast: Equatable {
     var message: String
     var style: Style
     var revealURL: URL?
+    /// [Send to Kindle 열기] 버튼 표시
+    var sendToKindle = false
 }
 
 @MainActor
@@ -32,12 +35,18 @@ final class AppModel {
     /// 권한이 모두 허용된 뒤 사용자가 [계속]을 눌렀는지.
     var onboardingDone: Bool
     private(set) var displayPreview: CGImage?
+    /// 글자 인식 결과 (미리보기·EPUB 생성용)
+    private(set) var ocrReview: OCRReview?
+    var showOCRPreview = false
+    /// 기존 PDF 가져오기 진행률
+    private(set) var importProgress: (done: Int, total: Int)?
 
     @ObservationIgnored weak var mainWindow: NSWindow?
     @ObservationIgnored var openMainWindowAction: (() -> Void)?
     @ObservationIgnored private let regionSelector = RegionSelector()
     @ObservationIgnored private var screenObserver: NSObjectProtocol?
     @ObservationIgnored private var didCheckRecovery = false
+    private var workTask: Task<Void, Never>?
 
     init() {
         settings = SettingsStore.load()
@@ -183,7 +192,7 @@ final class AppModel {
                 return
             }
             self.showMainWindow()
-            Notifier.shared.post(title: "캡처 완료 · \(session.savedCount)장", body: "PageSnap에서 PDF를 생성하세요.")
+            Notifier.shared.post(title: "캡처 완료 · \(session.savedCount)장", body: "PageSnap에서 저장할 형식을 고르세요.")
         }
     }
 
@@ -191,31 +200,179 @@ final class AppModel {
     func resumeCapture() { session?.resume() }
     func stopCapture() { session?.stop() }
 
-    func exportPDF(fileName: String, quality: PDFQuality, excludeFront: Int, excludeBack: Int) async {
-        guard let session else { return }
-        do {
-            let url = try await session.exportPDF(
-                fileName: fileName,
-                folder: outputFolder,
-                quality: quality,
-                excludeFront: excludeFront,
-                excludeBack: excludeBack
-            )
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
-            let sizeText = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
-            self.session = nil
-            toast = Toast(message: "PDF 저장 완료: \(url.lastPathComponent) (\(sizeText))", style: .success, revealURL: url)
-            Notifier.shared.post(title: "PDF 저장 완료", body: "\(url.lastPathComponent) · \(sizeText)", reveal: url)
-        } catch {
-            // 실패 시 캡처는 남아 있으므로 완료 화면에서 다시 시도할 수 있다.
-            showToast("PDF를 만들지 못했습니다: \(error.localizedDescription)", .warning)
+    // MARK: - 내보내기
+
+    var isWorking: Bool { workTask != nil }
+
+    /// 완료 화면의 [생성] 버튼. 텍스트 EPUB은 먼저 글자를 인식하고 미리보기를 연다.
+    func export(format: OutputFormat, fileName: String, quality: PDFQuality, excludeFront: Int, excludeBack: Int) {
+        guard let session, workTask == nil else { return }
+        if format == .textEPUB {
+            startOCR(fileName: fileName, excludeFront: excludeFront, excludeBack: excludeBack)
+            return
+        }
+        settings.quality = quality
+        let profile = settings.kindleProfile
+        let folder = outputFolder
+        workTask = Task {
+            defer { self.workTask = nil }
+            do {
+                let file = try await session.exportPDF(format: format, fileName: fileName, folder: folder, quality: quality,
+                                                       profile: profile, excludeFront: excludeFront, excludeBack: excludeBack)
+                exportSucceeded(file)
+            } catch is CancellationError {
+                showToast("만들기를 취소했습니다.", .info)
+            } catch {
+                showToast("\(format.label)을 만들지 못했습니다: \(error.localizedDescription)", .warning)
+            }
         }
     }
 
+    /// 글자 인식 → 재구성 → 미리보기. 같은 범위로 이미 인식했으면 결과를 다시 보여 준다.
+    func startOCR(fileName: String, excludeFront: Int, excludeBack: Int) {
+        guard let session, workTask == nil else { return }
+        if let review = ocrReview, review.excludeFront == excludeFront, review.excludeBack == excludeBack {
+            showOCRPreview = true
+            return
+        }
+        workTask = Task {
+            defer { self.workTask = nil }
+            do {
+                let ocr = try await session.recognizeText(excludeFront: excludeFront, excludeBack: excludeBack)
+                let analyses = TextReconstructor().analyze(ocr)
+                var frames: [Int: URL] = [:]
+                for item in session.includedFrames(excludeFront: excludeFront, excludeBack: excludeBack) {
+                    frames[item.index] = item.url
+                }
+                ocrReview = OCRReview(pages: analyses, frames: frames, title: fileName,
+                                      excludeFront: excludeFront, excludeBack: excludeBack)
+                showOCRPreview = true
+            } catch is CancellationError {
+                showToast("글자 인식을 취소했습니다.", .info)
+            } catch {
+                showToast("글자 인식에 실패했습니다: \(error.localizedDescription)", .warning)
+            }
+        }
+    }
+
+    func cancelWork() {
+        workTask?.cancel()
+    }
+
+    /// 미리보기의 [EPUB 생성].
+    func buildEPUB() {
+        guard let session, let review = ocrReview, workTask == nil else { return }
+        let document = review.document
+        let profile = settings.kindleProfile
+        let folder = outputFolder
+        workTask = Task {
+            defer { self.workTask = nil }
+            do {
+                let file = try await session.exportEPUB(document: document, coverPage: review.coverPage, profile: profile,
+                                                        fileName: review.title, folder: folder)
+                showOCRPreview = false
+                exportSucceeded(file)
+            } catch is CancellationError {
+                showToast("EPUB 만들기를 취소했습니다.", .info)
+            } catch {
+                showToast("EPUB을 만들지 못했습니다: \(error.localizedDescription)", .warning)
+            }
+        }
+    }
+
+    private func exportSucceeded(_ file: ExportedFile) {
+        var message = "\(file.format.label) 저장 완료: \(file.url.lastPathComponent) (\(file.sizeText))"
+        if file.format == .textEPUB {
+            message += file.size > 50 * 1024 * 1024
+                ? " · 50MB를 넘어 이메일로는 보낼 수 없습니다. Send to Kindle 앱이나 웹을 쓰세요."
+                : " · Send to Kindle로 보내세요."
+        }
+        toast = Toast(message: message, style: .success, revealURL: file.url, sendToKindle: file.format != .originalPDF)
+        Notifier.shared.post(title: "\(file.format.label) 저장 완료", body: "\(file.url.lastPathComponent) · \(file.sizeText)", reveal: file.url)
+    }
+
+    /// 완료 화면의 [완료]: 임시 캡처를 지우고 메인 화면으로 돌아간다.
+    func finishSession() {
+        guard let session, workTask == nil else { return }
+        let names = session.exportedFiles.map { $0.url.lastPathComponent }
+        session.close()
+        self.session = nil
+        ocrReview = nil
+        showOCRPreview = false
+        toast = names.isEmpty ? nil : Toast(message: "저장한 파일: " + names.joined(separator: ", "), style: .success,
+                                            revealURL: session.exportedFiles.last?.url)
+    }
+
     func discardCapture() {
+        guard workTask == nil else { return }
         session?.discard()
         session = nil
+        ocrReview = nil
+        showOCRPreview = false
         showToast("캡처를 폐기했습니다.", .info)
+    }
+
+    func openSendToKindle() {
+        if let url = URL(string: "https://www.amazon.com/sendtokindle") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - 기존 PDF 가져오기
+
+    func chooseAndImportPDF() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = outputFolder
+        panel.prompt = "가져오기"
+        panel.message = "Kindle용으로 다시 만들 PDF를 고르세요."
+        if panel.runModal() == .OK, let url = panel.url {
+            importPDF(url)
+        }
+    }
+
+    func importPDF(_ url: URL) {
+        guard session == nil, workTask == nil else {
+            showToast("진행 중인 캡처를 먼저 완료하거나 폐기해 주세요.", .warning)
+            return
+        }
+        let settings = self.settings
+        workTask = Task {
+            defer {
+                self.workTask = nil
+                self.importProgress = nil
+            }
+            var store: FrameStore?
+            do {
+                let title = url.deletingPathExtension().lastPathComponent
+                let newStore = try FrameStore(metadata: SessionMetadata(
+                    createdAt: Date(), displayName: url.lastPathComponent, scale: 2,
+                    pixelWidth: 0, pixelHeight: 0, suggestedTitle: FileNaming.sanitize(title)
+                ))
+                store = newStore
+                importProgress = (0, PDFImporter.pageCount(of: url) ?? 0)
+                let result = try await PDFImporter.renderPages(from: url, into: newStore.directory) { done, total in
+                    Task { @MainActor [weak self] in self?.importProgress = (done, total) }
+                }
+                newStore.reloadFromDisk()
+                newStore.updateMetadata {
+                    $0.scale = result.scale
+                    $0.pixelWidth = result.pixelWidth
+                    $0.pixelHeight = result.pixelHeight
+                }
+                guard newStore.count > 0 else { throw PDFImportError.empty }
+                let session = CaptureSession(adopting: newStore, settings: settings, reason: .imported)
+                attach(session)
+                self.session = session
+                toast = nil
+            } catch is CancellationError {
+                store?.deleteAll()
+            } catch {
+                store?.deleteAll()
+                showToast("PDF를 가져오지 못했습니다: \(error.localizedDescription)", .warning)
+            }
+        }
     }
 
     // MARK: - 이전 세션 복구
@@ -228,9 +385,9 @@ final class AppModel {
 
         let alert = NSAlert()
         alert.messageText = "이전에 캡처한 \(latest.count)장이 남아 있습니다"
-        alert.informativeText = "앱이 예기치 않게 종료되어 PDF로 만들지 못한 캡처입니다. PDF로 만들거나 삭제할 수 있습니다."
+        alert.informativeText = "앱이 예기치 않게 종료되어 저장하지 못한 캡처입니다. 완료 화면에서 EPUB이나 PDF로 만들거나 삭제할 수 있습니다."
             + (leftovers.count > 1 ? "\n(더 오래된 캡처 \(leftovers.count - 1)건은 삭제됩니다.)" : "")
-        alert.addButton(withTitle: "PDF 만들기")
+        alert.addButton(withTitle: "열기")
         alert.addButton(withTitle: "삭제")
         alert.addButton(withTitle: "나중에")
         let response = alert.runModal()
@@ -238,7 +395,7 @@ final class AppModel {
         switch response {
         case .alertFirstButtonReturn:
             leftovers.dropLast().forEach { $0.deleteAll() }
-            let session = CaptureSession(recovering: latest, settings: settings)
+            let session = CaptureSession(adopting: latest, settings: settings)
             attach(session)
             self.session = session
         case .alertSecondButtonReturn:
@@ -272,6 +429,7 @@ final class AppModel {
     }
 
     func applicationWillTerminate() {
+        workTask?.cancel()
         session?.tearDown()
     }
 }

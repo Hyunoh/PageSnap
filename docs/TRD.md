@@ -220,3 +220,42 @@ UserDefaults에 JSON으로 저장한다.
 | 넘김 키가 무시되는 뷰어(포커스가 주소창 등) | 카운트다운 중 본문 영역 클릭을 안내 문구로 강조 |
 | ad-hoc 서명 시 재빌드마다 권한 초기화 | README에 개발자 인증서 서명 방법 안내 |
 | macOS 업데이트로 ScreenCaptureKit 동작 변경 | 캡처 모듈을 `ScreenCapturer` 하나로 격리 |
+
+---
+
+## 9. v2: Kindle 출력 설계
+
+### 9.1 모듈
+| 위치 | 파일 | 역할 |
+|---|---|---|
+| Core | `BookKind.swift` | `BookKind`, `OutputFormat`, `KindleProfile` 프리셋 |
+| Core | `OCRModel.swift` | `OCRLine`(정규화 좌표, 좌상단 원점), `OCRPage`(이미지 픽셀 크기 포함) |
+| Core | `TextReconstructor.swift` | OCR 줄 → 쪽별 제목·문단 (`PageAnalysis`) |
+| Core | `BookDocument.swift` | 쪽 결과 + 이미지 쪽 지정 → 책 블록, 장 나누기 |
+| Core | `EPUBBuilder.swift` | EPUB 3 파일 목록 (container, opf, nav, ncx, xhtml, css, 이미지, 표지) |
+| Core | `ZipWriter.swift` | 무압축 ZIP + CRC-32, `mimetype` 첫 항목 |
+| Core | `ContentBounds.swift` | 테두리 중앙값을 배경으로 보고 내용 영역 감지 |
+| App | `Services/TextRecognizer.swift` | Vision `VNRecognizeTextRequest`, 동시 2쪽, 취소 지원 |
+| App | `Services/KindleImageProcessor.swift` | 여백 제거 → 비율 맞춤 → `CIUnsharpMask` → 레벨(25→0, 235→255) → JPEG 0.8 |
+| App | `Services/PDFBuilder.swift` | 원본 PDF / Kindle PDF(페이지 = 기기 픽셀 ÷ 300dpi, 가운데 배치) |
+| App | `Services/EPUBExporter.swift` | 이미지 쪽·표지 처리 후 EPUB 저장 |
+| App | `Services/PDFImporter.swift` | `CGPDFDocument` 렌더링. 쪽의 이미지 XObject `Width`로 원래 해상도 추정(없으면 2배, 최대 6000px) |
+| App | `Session/OCRReview.swift` | 미리보기 상태(쪽 결과, 이미지 쪽, 제목·저자) |
+| App | `Views/OCRPreviewView.swift` | 미리보기 시트 |
+
+### 9.2 재구성 규칙 (`TextReconstructor`)
+1. 같은 높이의 조각을 한 줄로 합치고 위→아래 정렬 (세로 중심 차이 < 줄 높이의 0.5배)
+2. 위·아래 10% 영역에서 쪽 번호 패턴(`12`, `- 12 -`, `12 / 300`, `12쪽`, `p.12`) 또는 숫자·기호를 뺀 글자가 30% 이상 쪽에서 반복되는 줄을 지움
+3. 책 전체 본문 줄 높이 중앙값(h)과 줄 사이 빈 공간 중앙값(g)을 구함
+4. 높이 ≥ 1.35h, 40자 이하인 줄은 제목. 바로 앞의 짧은 단독 줄(12자 이하, 종결부호 없음, 예: "1장")은 제목에 합침
+5. 새 문단 조건: 빈 공간 > g + 0.6h, 들여쓰기 > 0.7em(가로 단위로 환산), 또는 앞 줄이 오른쪽 12% 이상 짧고 종결부호로 끝남
+6. 줄 합치기: 공백으로 연결, 영문 소문자 앞의 하이픈 줄바꿈은 하이픈 제거
+7. 쪽 경계: 다음 쪽 첫 문단이 들여쓰기 없이 시작하고 앞 쪽 마지막 문단이 종결부호로 끝나지 않으면 이어 붙임
+8. 이미지 권장: 글자 없음, 40자 미만, 평균 신뢰도 0.5 미만, 또는 줄 사이 빈 공간이 쪽 높이의 30% 초과(그림)
+
+### 9.3 상태 전이 변경
+- `exporting(FinishReason)`: 내보내기·글자 인식 중. 성공·실패 모두 같은 `finished(reason)`로 복귀
+- `close`: `finished → idle` (임시 캡처 삭제), `importPDF`: `idle → finished(.imported)`
+
+### 9.4 EPUB 구성
+`mimetype`(무압축, 첫 항목) · `META-INF/container.xml` · `OEBPS/content.opf`(EPUB 3, `dc:language ko`, `dcterms:modified`, `cover-image` + EPUB 2식 `meta name="cover"`) · `nav.xhtml` · `toc.ncx` · `cover.xhtml` · `chapter-NNN.xhtml`(제목마다, 제목이 없으면 30쪽 단위) · `style.css` · `images/page-NNNN.jpg`. 첫 블록이 표지 쪽 이미지면 본문에서는 빼고 표지로만 쓴다.

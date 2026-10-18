@@ -50,6 +50,10 @@ struct ToastBanner: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
+            if toast.sendToKindle {
+                Button("Send to Kindle 열기") { model.openSendToKindle() }
+                    .controlSize(.small)
+            }
             if let url = toast.revealURL {
                 Button("Finder에서 보기") { model.revealInFinder(url) }
                     .controlSize(.small)

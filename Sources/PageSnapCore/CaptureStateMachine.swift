@@ -12,6 +12,8 @@ public enum FinishReason: String, Codable, Sendable {
     case error
     /// 이전 실행에서 남은 캡처를 복구한 경우.
     case recovered
+    /// 기존 PDF에서 쪽 이미지를 가져온 경우.
+    case imported
 }
 
 public enum CaptureState: Equatable, Sendable {
@@ -20,7 +22,8 @@ public enum CaptureState: Equatable, Sendable {
     case capturing
     case paused(PauseReason)
     case finished(FinishReason)
-    case exporting
+    /// 내보내기(PDF·글자 인식·EPUB) 진행 중. 끝나면 같은 완료 사유로 돌아간다.
+    case exporting(FinishReason)
 }
 
 public enum CaptureEvent: Equatable, Sendable {
@@ -35,8 +38,11 @@ public enum CaptureEvent: Equatable, Sendable {
     case userStop
     case failure
     case recover
-    case createPDF
+    case importPDF
+    case beginExport
     case discard
+    /// 내보내기를 마치고 임시 캡처를 정리한다.
+    case close
     case exportSucceeded
     case exportFailed
 }
@@ -62,6 +68,8 @@ public struct CaptureStateMachine: Sendable, Equatable {
             return .countdown(resuming: false)
         case (.idle, .recover):
             return .finished(.recovered)
+        case (.idle, .importPDF):
+            return .finished(.imported)
 
         case (.countdown, .countdownDone):
             return .capturing
@@ -92,15 +100,13 @@ public struct CaptureStateMachine: Sendable, Equatable {
         case (.paused, .userStop):
             return .finished(.userStopped)
 
-        case (.finished, .createPDF):
-            return .exporting
-        case (.finished, .discard):
+        case (.finished(let reason), .beginExport):
+            return .exporting(reason)
+        case (.finished, .discard), (.finished, .close):
             return .idle
 
-        case (.exporting, .exportSucceeded):
-            return .idle
-        case (.exporting, .exportFailed):
-            return .finished(.error)
+        case (.exporting(let reason), .exportSucceeded), (.exporting(let reason), .exportFailed):
+            return .finished(reason)
 
         default:
             return nil

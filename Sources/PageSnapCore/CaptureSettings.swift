@@ -127,6 +127,12 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     /// nil이면 ~/Documents/PageSnap
     public var outputFolderPath: String?
     public var comparator: FrameComparator = FrameComparator()
+    /// 책 유형 (완료 화면 기본 출력 형식을 정함)
+    public var bookKind: BookKind = .text
+    /// Kindle 모델 (`KindleProfile.presets`의 id)
+    public var kindleProfileID: String = KindleProfile.default.id
+
+    public var kindleProfile: KindleProfile { KindleProfile.profile(id: kindleProfileID) }
 
     public init() {}
 
@@ -158,7 +164,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case displayUUID, regions, nextKey, stopHotKey, countdownSeconds, resumeCountdownSeconds
         case minWait, maxWait, sampleInterval, requiredStableSamples, endRetryCount, retryDelay
-        case maxPages, quality, outputFolderPath, comparator
+        case maxPages, quality, outputFolderPath, comparator, bookKind, kindleProfileID
     }
 
     public init(from decoder: Decoder) throws {
@@ -180,5 +186,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         quality = try c.decodeIfPresent(PDFQuality.self, forKey: .quality) ?? d.quality
         outputFolderPath = try c.decodeIfPresent(String.self, forKey: .outputFolderPath)
         comparator = try c.decodeIfPresent(FrameComparator.self, forKey: .comparator) ?? d.comparator
+        bookKind = (try? c.decodeIfPresent(BookKind.self, forKey: .bookKind)) ?? d.bookKind
+        kindleProfileID = try c.decodeIfPresent(String.self, forKey: .kindleProfileID) ?? d.kindleProfileID
     }
 }

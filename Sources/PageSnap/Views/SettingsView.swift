@@ -19,6 +19,19 @@ struct SettingsView: View {
                             Text(display.menuTitle).tag(display.uuid)
                         }
                     }
+                    LabeledContent {
+                        Picker("책 유형", selection: $model.settings.bookKind) {
+                            ForEach(BookKind.allCases, id: \.self) { kind in
+                                Text(kind.label).tag(kind)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    } label: {
+                        Text("책 유형")
+                        Text("완료 후 기본 출력: " + (model.settings.bookKind == .text ? "텍스트 EPUB (글자 인식)" : "Kindle 최적화 PDF"))
+                    }
                     RegionRow()
                 }
 
@@ -56,12 +69,18 @@ struct SettingsView: View {
                             Button("변경…") { model.chooseOutputFolder() }
                         }
                     }
-                    Picker("PDF 화질", selection: $model.settings.quality) {
-                        ForEach(PDFQuality.allCases, id: \.self) { q in
-                            Text(q.label).tag(q)
+                    LabeledContent {
+                        Picker("Kindle 모델", selection: $model.settings.kindleProfileID) {
+                            ForEach(KindleProfile.presets) { profile in
+                                Text(profile.name).tag(profile.id)
+                            }
                         }
+                        .labelsHidden()
+                        .fixedSize()
+                    } label: {
+                        Text("Kindle 모델")
+                        Text(model.settings.kindleProfile.summary)
                     }
-                    .pickerStyle(.segmented)
                     LabeledContent("중지 단축키") {
                         HStack(spacing: 8) {
                             Text(model.settings.stopHotKey.displayString)
@@ -75,11 +94,15 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
-            .frame(minHeight: 500)
+            .frame(minHeight: 540)
 
             HStack {
                 PermissionStatusLine()
                 Spacer()
+                Button("기존 PDF 변환…") { model.chooseAndImportPDF() }
+                    .controlSize(.large)
+                    .disabled(model.isCapturing || model.isWorking)
+                    .help("PageSnap으로 만든 PDF를 Kindle용 EPUB·PDF로 다시 만듭니다. PDF를 이 창에 끌어다 놓아도 됩니다.")
                 Button {
                     model.startCapture()
                 } label: {
@@ -94,6 +117,16 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showAdvanced) {
             AdvancedSettingsSheet()
+        }
+        .overlay {
+            if let progress = model.importProgress {
+                ImportProgressOverlay(done: progress.done, total: progress.total) { model.cancelWork() }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let pdf = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
+            model.importPDF(pdf)
+            return true
         }
         .onAppear {
             model.permissions.refresh()
@@ -129,6 +162,13 @@ private struct RegionRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                if let height = capturePixelHeight, height < 1400 {
+                    Text("⚠ 캡처 높이 \(height)px — 글자 인식과 Kindle 선명도가 떨어집니다. 뷰어를 확대하거나 영역을 크게 지정하세요.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 300, alignment: .leading)
+                }
                 HStack(spacing: 6) {
                     Button("영역 지정…") { model.beginRegionSelection() }
                     Button("전체화면") { model.useFullScreen() }
@@ -141,6 +181,12 @@ private struct RegionRow: View {
                 .frame(width: 160, height: 100)
         }
         .padding(.vertical, 4)
+    }
+
+    private var capturePixelHeight: Int? {
+        guard let display = model.selectedDisplay else { return nil }
+        let ptH = model.selectedRegion?.height ?? Double(display.size.height)
+        return Int((ptH * display.scale).rounded())
     }
 
     private var description: String {
@@ -290,6 +336,34 @@ private struct AdvancedSettingsSheet: View {
                 .frame(width: 70)
                 .multilineTextAlignment(.trailing)
             Text(unit)
+        }
+    }
+}
+
+/// 기존 PDF에서 쪽 이미지를 꺼내는 동안 표시한다.
+private struct ImportProgressOverlay: View {
+    let done: Int
+    let total: Int
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.15)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("PDF 가져오는 중").font(.headline)
+                ProgressView(value: Double(done), total: Double(max(total, 1)))
+                HStack {
+                    Text("쪽 이미지 추출 중 \(done) / \(total)")
+                        .font(.caption)
+                        .monospacedDigit()
+                    Spacer()
+                    Button("취소", action: onCancel)
+                }
+            }
+            .padding(18)
+            .frame(width: 340)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .shadow(radius: 12)
         }
     }
 }

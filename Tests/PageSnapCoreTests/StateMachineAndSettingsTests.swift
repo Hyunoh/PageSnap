@@ -10,9 +10,12 @@ final class CaptureStateMachineTests: XCTestCase {
         XCTAssertEqual(m.state, .capturing)
         XCTAssertTrue(m.handle(.lastPageDetected))
         XCTAssertEqual(m.state, .finished(.lastPageDetected))
-        XCTAssertTrue(m.handle(.createPDF))
-        XCTAssertEqual(m.state, .exporting)
+        XCTAssertTrue(m.handle(.beginExport))
+        XCTAssertEqual(m.state, .exporting(.lastPageDetected))
         XCTAssertTrue(m.handle(.exportSucceeded))
+        // 다른 형식도 만들 수 있도록 완료 화면에 남는다
+        XCTAssertEqual(m.state, .finished(.lastPageDetected))
+        XCTAssertTrue(m.handle(.close))
         XCTAssertEqual(m.state, .idle)
     }
 
@@ -41,18 +44,26 @@ final class CaptureStateMachineTests: XCTestCase {
     func testInvalidEventsAreIgnored() {
         var m = CaptureStateMachine()
         XCTAssertFalse(m.handle(.countdownDone))
-        XCTAssertFalse(m.handle(.createPDF))
+        XCTAssertFalse(m.handle(.beginExport))
+        XCTAssertFalse(m.handle(.close))
         XCTAssertEqual(m.state, .idle)
-        m = CaptureStateMachine(state: .exporting)
+        m = CaptureStateMachine(state: .exporting(.userStopped))
         XCTAssertFalse(m.handle(.userStop))
-        XCTAssertEqual(m.state, .exporting)
+        XCTAssertFalse(m.handle(.close))
+        XCTAssertEqual(m.state, .exporting(.userStopped))
     }
 
     func testExportFailureKeepsCapturesAvailable() {
-        var m = CaptureStateMachine(state: .exporting)
+        var m = CaptureStateMachine(state: .exporting(.userStopped))
         XCTAssertTrue(m.handle(.exportFailed))
-        XCTAssertEqual(m.state, .finished(.error))
-        XCTAssertTrue(m.handle(.createPDF))
+        XCTAssertEqual(m.state, .finished(.userStopped))
+        XCTAssertTrue(m.handle(.beginExport))
+    }
+
+    func testImportGoesToFinished() {
+        var m = CaptureStateMachine()
+        XCTAssertTrue(m.handle(.importPDF))
+        XCTAssertEqual(m.state, .finished(.imported))
     }
 
     func testRecoverGoesToFinished() {

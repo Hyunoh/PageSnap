@@ -24,6 +24,10 @@ final class CaptureSession {
     private(set) var errorMessage: String?
     private(set) var suggestedTitle: String?
     private(set) var exportProgress: (done: Int, total: Int)?
+    /// 진행 중인 작업 설명 ("Kindle PDF 생성 중" 등)
+    private(set) var progressLabel: String?
+    /// 이번 캡처로 저장한 파일들 (완료 화면에 표시)
+    private(set) var exportedFiles: [ExportedFile] = []
 
     var state: CaptureState { machine.state }
     var frames: [URL] { store?.frames ?? [] }
@@ -63,8 +67,8 @@ final class CaptureSession {
         self.region = region
     }
 
-    /// 이전 실행에서 남은 캡처를 완료 화면으로 불러온다.
-    init(recovering store: FrameStore, settings: CaptureSettings) {
+    /// 이미 있는 캡처 폴더(이전 실행에서 남은 캡처, 가져온 PDF)를 완료 화면으로 불러온다.
+    init(adopting store: FrameStore, settings: CaptureSettings, reason: FinishReason = .recovered) {
         self.settings = settings
         self.display = nil
         self.region = nil
@@ -72,7 +76,8 @@ final class CaptureSession {
         self.savedCount = store.count
         self.suggestedTitle = store.metadata.suggestedTitle
         self.startedAt = store.metadata.createdAt
-        machine.handle(.recover)
+        self.endedAt = store.metadata.createdAt
+        machine.handle(reason == .imported ? .importPDF : .recover)
     }
 
     var scale: Double { store?.metadata.scale ?? Double(display?.scale ?? 2) }
@@ -389,44 +394,123 @@ final class CaptureSession {
 
     // MARK: - 완료 후
 
-    /// PDF를 만들고 성공하면 임시 캡처를 삭제한다. 저장된 파일 URL을 돌려준다.
-    func exportPDF(fileName: String, folder: URL, quality: PDFQuality, excludeFront: Int, excludeBack: Int) async throws -> URL {
-        guard let store else { throw PDFBuildError.noPages }
-        let all = store.frames
+    /// 앞/뒤 제외를 적용한 (캡처 번호, 파일) 목록. 캡처 번호는 1부터.
+    func includedFrames(excludeFront: Int, excludeBack: Int) -> [(index: Int, url: URL)] {
+        let all = store?.frames ?? []
         let lower = min(max(excludeFront, 0), all.count)
         let upper = max(lower, all.count - max(excludeBack, 0))
-        let pages = Array(all[lower..<upper])
-        guard !pages.isEmpty else { throw PDFBuildError.noPages }
-        guard machine.handle(.createPDF) else { throw PDFBuildError.noPages }
+        return (lower..<upper).map { (index: $0 + 1, url: all[$0]) }
+    }
 
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let base = FileNaming.sanitize(fileName).isEmpty ? "PageSnap" : FileNaming.sanitize(fileName)
-            let name = FileNaming.uniqueName(base: base, ext: "pdf") { candidate in
-                FileManager.default.fileExists(atPath: folder.appendingPathComponent(candidate).path)
+    /// 원본 PDF 또는 Kindle PDF를 만든다. 임시 캡처는 [완료]를 누를 때까지 남겨 둔다.
+    func exportPDF(
+        format: OutputFormat,
+        fileName: String,
+        folder: URL,
+        quality: PDFQuality,
+        profile: KindleProfile,
+        excludeFront: Int,
+        excludeBack: Int
+    ) async throws -> ExportedFile {
+        guard let store else { throw PDFBuildError.noPages }
+        let pages = includedFrames(excludeFront: excludeFront, excludeBack: excludeBack).map { $0.url }
+        guard !pages.isEmpty else { throw PDFBuildError.noPages }
+        return try await runExport(label: format == .kindlePDF ? "Kindle PDF 생성 중" : "PDF 생성 중",
+                                   total: pages.count, format: format) { progress in
+            let (output, title) = try Self.outputURL(folder: folder, fileName: fileName, format: format)
+            if format == .kindlePDF {
+                try await PDFBuilder.buildKindle(frames: pages, output: output, profile: profile, title: title, progress: progress)
+            } else {
+                try await PDFBuilder.build(frames: pages, output: output, quality: quality,
+                                           scale: store.metadata.scale, title: title, progress: progress)
             }
-            let output = folder.appendingPathComponent(name)
-            exportProgress = (0, pages.count)
-            try await PDFBuilder.build(
-                frames: pages,
-                output: output,
-                quality: quality,
-                scale: store.metadata.scale,
-                title: base
-            ) { done, total in
+            return output
+        }
+    }
+
+    /// 포함 범위의 쪽을 글자 인식한다.
+    func recognizeText(excludeFront: Int, excludeBack: Int) async throws -> [OCRPage] {
+        let items = includedFrames(excludeFront: excludeFront, excludeBack: excludeBack)
+        guard !items.isEmpty else { throw PDFBuildError.noPages }
+        guard machine.handle(.beginExport) else { throw CancellationError() }
+        progressLabel = "글자 인식 중"
+        exportProgress = (0, items.count)
+        defer {
+            progressLabel = nil
+            exportProgress = nil
+        }
+        do {
+            let pages = try await TextRecognizer.recognizeAll(items) { done, total in
                 Task { @MainActor [weak self] in self?.exportProgress = (done, total) }
             }
             machine.handle(.exportSucceeded)
-            store.deleteAll()
-            self.store = nil
-            exportProgress = nil
-            return output
+            return pages
         } catch {
             machine.handle(.exportFailed)
-            exportProgress = nil
-            errorMessage = error.localizedDescription
             throw error
         }
+    }
+
+    /// 재구성한 책을 EPUB으로 저장한다.
+    func exportEPUB(document: BookDocument, coverPage: Int?, profile: KindleProfile, fileName: String, folder: URL) async throws -> ExportedFile {
+        guard let store else { throw PDFBuildError.noPages }
+        var frames: [Int: URL] = [:]
+        for (i, url) in store.frames.enumerated() { frames[i + 1] = url }
+        let imageCount = Set(document.blocks.filter { $0.kind == .image }.map(\.page)).count + 1
+        return try await runExport(label: "EPUB 만드는 중", total: imageCount + 1, format: .textEPUB) { progress in
+            let (output, _) = try Self.outputURL(folder: folder, fileName: fileName, format: .textEPUB)
+            _ = try await EPUBExporter.export(document: document, frames: frames, coverPage: coverPage,
+                                              profile: profile, output: output, progress: progress)
+            return output
+        }
+    }
+
+    /// 상태 전이·진행률·저장 목록 처리를 묶은 공통 내보내기.
+    private func runExport(
+        label: String,
+        total: Int,
+        format: OutputFormat,
+        work: (@escaping @Sendable (Int, Int) -> Void) async throws -> URL
+    ) async throws -> ExportedFile {
+        guard machine.handle(.beginExport) else { throw CancellationError() }
+        progressLabel = label
+        exportProgress = (0, total)
+        defer {
+            progressLabel = nil
+            exportProgress = nil
+        }
+        do {
+            let output = try await work { done, total in
+                Task { @MainActor [weak self] in self?.exportProgress = (done, total) }
+            }
+            machine.handle(.exportSucceeded)
+            let size = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? NSNumber)?.int64Value ?? 0
+            let file = ExportedFile(format: format, url: output, size: size)
+            exportedFiles.removeAll { $0.url == output }
+            exportedFiles.append(file)
+            return file
+        } catch {
+            machine.handle(.exportFailed)
+            if !(error is CancellationError) { errorMessage = error.localizedDescription }
+            throw error
+        }
+    }
+
+    private static func outputURL(folder: URL, fileName: String, format: OutputFormat) throws -> (URL, String) {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let cleaned = FileNaming.sanitize(fileName)
+        let title = cleaned.isEmpty ? "PageSnap" : cleaned
+        let name = FileNaming.uniqueName(base: title + format.fileNameSuffix, ext: format.fileExtension) { candidate in
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent(candidate).path)
+        }
+        return (folder.appendingPathComponent(name), title)
+    }
+
+    /// 저장을 마치고 임시 캡처를 삭제한다.
+    func close() {
+        guard machine.handle(.close) else { return }
+        store?.deleteAll()
+        store = nil
     }
 
     func discard() {
@@ -443,4 +527,14 @@ final class CaptureSession {
         HotKeyManager.shared.unregister()
         removeActivationObserver()
     }
+}
+
+/// 완료 화면에서 저장한 파일.
+struct ExportedFile: Identifiable, Equatable {
+    var id: URL { url }
+    let format: OutputFormat
+    let url: URL
+    let size: Int64
+
+    var sizeText: String { ByteCountFormatter.string(fromByteCount: size, countStyle: .file) }
 }
