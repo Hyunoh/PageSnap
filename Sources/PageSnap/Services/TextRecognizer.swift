@@ -6,6 +6,8 @@ import Vision
 /// macOS 내장 Vision 문자 인식. 네트워크·LLM을 쓰지 않고 이 Mac에서만 처리한다.
 enum TextRecognizer {
     static let languages = ["ko-KR", "en-US"]
+    /// 한자 다시 읽기용 (한국어 책의 한자는 번체에 가깝다)
+    static let hanjaLanguages = ["zh-Hant", "zh-Hans"]
 
     static func recognize(url: URL, index: Int) throws -> OCRPage {
         try Task.checkCancellation()
@@ -21,12 +23,66 @@ enum TextRecognizer {
             guard let candidate = observation.topCandidates(1).first else { return nil }
             let b = observation.boundingBox  // 정규화, 좌하단 원점
             return OCRLine(
-                text: candidate.string,
+                text: fixHanja(candidate: candidate, image: image),
                 box: NormalizedRect(x: Double(b.minX), y: Double(1 - b.maxY), width: Double(b.width), height: Double(b.height)),
                 confidence: Double(candidate.confidence)
             )
         }
         return OCRPage(index: index, lines: lines, pixelWidth: image.width, pixelHeight: image.height)
+    }
+
+    // MARK: - 한자 보정
+
+    /// 한국어 모델은 한자를 읽지 못한다. 괄호 안의 짧은 구간(한자 병기 위치)을 잘라 한자 모델로 다시 읽고,
+    /// 결과가 대부분 한자이면 바꿔 넣는다.
+    static func fixHanja(candidate: VNRecognizedText, image: CGImage) -> String {
+        let text = candidate.string
+        let ranges = HanjaSupport.parentheticalRanges(in: text)
+        guard !ranges.isEmpty else { return text }
+
+        var replacements: [(range: Range<String.Index>, text: String)] = []
+        for range in ranges {
+            guard let box = (try? candidate.boundingBox(for: range))?.boundingBox,
+                  let crop = cropForRecognition(image, normalized: box),
+                  let reread = recognizeHanja(crop),
+                  HanjaSupport.shouldReplace(original: String(text[range]), candidate: reread) else { continue }
+            replacements.append((range: range, text: reread))
+        }
+        return HanjaSupport.apply(replacements, to: text)
+    }
+
+    /// 구간 둘레에 여백을 두고 잘라 낸다. 작은 조각은 2배로 키워 인식률을 높인다.
+    private static func cropForRecognition(_ image: CGImage, normalized b: CGRect) -> CGImage? {
+        let W = CGFloat(image.width), H = CGFloat(image.height)
+        var rect = CGRect(x: b.minX * W, y: (1 - b.maxY) * H, width: b.width * W, height: b.height * H)
+        let pad = rect.height * 0.3
+        rect = rect.insetBy(dx: -pad, dy: -pad).intersection(CGRect(x: 0, y: 0, width: W, height: H)).integral
+        guard rect.width >= 4, rect.height >= 4, let cropped = image.cropping(to: rect) else { return nil }
+
+        let scale: CGFloat = rect.height < 80 ? 2 : 1
+        let margin = rect.height * scale * 0.5
+        let w = Int(rect.width * scale + margin * 2), h = Int(rect.height * scale + margin * 2)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return cropped }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .high
+        ctx.draw(cropped, in: CGRect(x: margin, y: margin, width: rect.width * scale, height: rect.height * scale))
+        return ctx.makeImage() ?? cropped
+    }
+
+    private static func recognizeHanja(_ image: CGImage) -> String? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = hanjaLanguages
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        do { try handler.perform([request]) } catch { return nil }
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        // 여백에 걸린 괄호는 버린다
+        let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: "()（）[]").union(.whitespacesAndNewlines))
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// 여러 쪽을 동시에 2쪽씩 인식한다. 결과는 쪽 순서대로 돌려준다.
