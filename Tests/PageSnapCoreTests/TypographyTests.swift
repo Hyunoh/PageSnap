@@ -4,7 +4,7 @@ import XCTest
 /// 원문 조판(편집 기법)을 감지해 EPUB에 옮기는지 확인한다. 합성 쪽: 1000×1400 px, 본문 줄 높이 0.025.
 final class TypographyTests: XCTestCase {
     private func L(_ text: String, x: Double = 0.1, y: Double, w: Double = 0.8, h: Double = 0.025,
-                   color: RGBColor? = nil) -> OCRLine {
+                   color: ColorRGB? = nil) -> OCRLine {
         OCRLine(text: text, box: NormalizedRect(x: x, y: y, width: w, height: h), confidence: 0.95, color: color)
     }
 
@@ -94,7 +94,7 @@ final class TypographyTests: XCTestCase {
     }
 
     func testHeadingLevelsAndColor() {
-        let red = RGBColor(r: 180, g: 20, b: 30)
+        let red = ColorRGB(r: 180, g: 20, b: 30)
         let pages = [
             page(1, [
                 L("1장 출항 준비", y: 0.15, w: 0.4, h: 0.045),
@@ -120,7 +120,7 @@ final class TypographyTests: XCTestCase {
     func testInkColorEstimate() {
         var red = [UInt8](repeating: 255, count: 10 * 10 * 4)
         for i in 0..<30 { red[i * 4] = 200; red[i * 4 + 1] = 30; red[i * 4 + 2] = 30 }
-        XCTAssertEqual(InkColor.estimate(rgba: red, width: 10, height: 10), RGBColor(r: 200, g: 30, b: 30))
+        XCTAssertEqual(InkColor.estimate(rgba: red, width: 10, height: 10), ColorRGB(r: 200, g: 30, b: 30))
 
         var black = [UInt8](repeating: 255, count: 10 * 10 * 4)
         for i in 0..<30 { black[i * 4] = 20; black[i * 4 + 1] = 20; black[i * 4 + 2] = 20 }
@@ -128,7 +128,7 @@ final class TypographyTests: XCTestCase {
     }
 
     func testEPUBRendersEditorialStyles() {
-        let red = RGBColor(r: 180, g: 20, b: 30)
+        let red = ColorRGB(r: 180, g: 20, b: 30)
         let doc = BookDocument(title: "t", author: "", blocks: [
             BookBlock(kind: .heading, text: "1장", page: 1),
             BookBlock(kind: .epigraph, text: "“하루라도\n책을 읽지 않으면\n\n입안에”", page: 1, style: BlockStyle(indented: false)),

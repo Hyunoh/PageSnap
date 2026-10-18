@@ -350,7 +350,7 @@ private struct BlockPreview: View {
         block.kind == .scene ? .center : block.style.alignment
     }
 
-    private func swatch(_ c: RGBColor) -> Color {
+    private func swatch(_ c: ColorRGB) -> Color {
         Color(red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255)
     }
 

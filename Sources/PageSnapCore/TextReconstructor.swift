@@ -20,7 +20,7 @@ public struct AnalyzedLine: Sendable, Equatable {
     public var box: NormalizedRect
     public var confidence: Double
     public var role: LineRole
-    public var color: RGBColor?
+    public var color: ColorRGB?
 }
 
 /// 원문 조판에서 감지한 블록 종류.
@@ -493,7 +493,7 @@ public struct TextReconstructor: Sendable {
     }
 
     /// 줄 절반 이상이 비슷한 강조색이면 그 색.
-    static func dominantColor(_ group: [LineInfo]) -> RGBColor? {
+    static func dominantColor(_ group: [LineInfo]) -> ColorRGB? {
         let colors = group.compactMap(\.line.color)
         guard let first = colors.first, colors.count * 2 >= group.count else { return nil }
         let similar = colors.filter { $0.distance(to: first) < 60 }

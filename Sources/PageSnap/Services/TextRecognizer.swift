@@ -35,7 +35,7 @@ enum TextRecognizer {
     // MARK: - 글자색
 
     /// 줄 영역의 글자 픽셀 평균색. 검정·회색 글자면 nil (강조색만 EPUB에 옮긴다).
-    static func inkColor(_ image: CGImage, normalized b: CGRect) -> RGBColor? {
+    static func inkColor(_ image: CGImage, normalized b: CGRect) -> ColorRGB? {
         let W = CGFloat(image.width), H = CGFloat(image.height)
         let rect = CGRect(x: b.minX * W, y: (1 - b.maxY) * H, width: b.width * W, height: b.height * H)
             .intersection(CGRect(x: 0, y: 0, width: W, height: H)).integral

@@ -187,7 +187,7 @@ public struct EPUBBuilder: Sendable {
         return c
     }
 
-    static func attributes(classes: [String], color: RGBColor?) -> String {
+    static func attributes(classes: [String], color: ColorRGB?) -> String {
         var a = ""
         if !classes.isEmpty { a += #" class="\#(classes.joined(separator: " "))""# }
         if let color { a += #" style="color: \#(color.hex)""# }

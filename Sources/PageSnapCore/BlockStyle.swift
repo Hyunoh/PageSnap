@@ -1,7 +1,7 @@
 import Foundation
 
 /// 8bit RGB 색.
-public struct RGBColor: Codable, Hashable, Sendable {
+public struct ColorRGB: Codable, Hashable, Sendable {
     public var r: UInt8
     public var g: UInt8
     public var b: UInt8
@@ -20,7 +20,7 @@ public struct RGBColor: Codable, Hashable, Sendable {
         return values.max()! - values.min()! >= 45
     }
 
-    public func distance(to other: RGBColor) -> Double {
+    public func distance(to other: ColorRGB) -> Double {
         let dr = Double(r) - Double(other.r), dg = Double(g) - Double(other.g), db = Double(b) - Double(other.b)
         return (dr * dr + dg * dg + db * db).squareRoot()
     }
@@ -30,7 +30,7 @@ public struct RGBColor: Codable, Hashable, Sendable {
 public enum InkColor {
     /// - Parameter rgba: RGBA 8bit 픽셀 (width × height × 4)
     /// - Returns: 뚜렷한 색이면 그 색, 검정·회색 글자면 nil
-    public static func estimate(rgba: [UInt8], width: Int, height: Int) -> RGBColor? {
+    public static func estimate(rgba: [UInt8], width: Int, height: Int) -> ColorRGB? {
         let count = width * height
         guard count > 0, rgba.count >= count * 4 else { return nil }
         var luma = [Int](repeating: 0, count: count)
@@ -48,7 +48,7 @@ public enum InkColor {
         }
         // 글자 픽셀이 너무 적으면 판단하지 않는다
         guard n >= max(8, count / 200) else { return nil }
-        let color = RGBColor(r: UInt8(sum.r / n), g: UInt8(sum.g / n), b: UInt8(sum.b / n))
+        let color = ColorRGB(r: UInt8(sum.r / n), g: UInt8(sum.g / n), b: UInt8(sum.b / n))
         return color.isChromatic ? color : nil
     }
 }
@@ -74,10 +74,10 @@ public struct BlockStyle: Sendable, Equatable {
     public var alignment: BlockAlignment
     public var size: SizeClass
     /// 강조색 (검정·회색이면 nil)
-    public var color: RGBColor?
+    public var color: ColorRGB?
 
     public init(indented: Bool = true, spaceBefore: Bool = false, alignment: BlockAlignment = .start,
-                size: SizeClass = .normal, color: RGBColor? = nil) {
+                size: SizeClass = .normal, color: ColorRGB? = nil) {
         self.indented = indented
         self.spaceBefore = spaceBefore
         self.alignment = alignment
