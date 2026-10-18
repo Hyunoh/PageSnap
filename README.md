@@ -20,19 +20,24 @@ cd PageSnap
 open build/PageSnap.app
 ```
 
-### 서명과 권한 유지 (권장)
+### 서명과 권한 유지
 
-PageSnap은 **화면 기록**과 **손쉬운 사용** 권한이 필요합니다. macOS는 이 권한을 앱의 서명에 연결해 기억합니다.
+PageSnap은 **화면 기록**과 **손쉬운 사용** 권한이 필요합니다. macOS는 이 권한을 앱의 서명에 묶어 기억하므로, 빌드할 때마다 서명이 바뀌면 권한을 다시 허용해야 합니다.
 
-- 기본(ad-hoc 서명): 다시 빌드할 때마다 서명이 바뀌어 권한을 다시 허용해야 할 수 있습니다.
-- 개발자 인증서로 서명하면 다시 빌드해도 권한이 유지됩니다. Xcode에 Apple ID로 로그인되어 있으면 무료 "Apple Development" 인증서를 쓸 수 있습니다.
+`build_app.sh`는 같은 인증서로 계속 서명해 이 문제를 막습니다. 인증서는 다음 순서로 고릅니다.
+
+1. 환경변수 `CODESIGN_IDENTITY`로 직접 지정한 인증서
+2. 키체인의 "Apple Development" 인증서 (Xcode에 Apple ID로 로그인한 경우)
+3. "PageSnap Local Signing" 인증서 — 없으면 처음 빌드할 때 `scripts/create_signing_cert.sh`로 로그인 키체인에 한 번 만듭니다. 처음 서명할 때 키체인 확인 창이 뜨면 로그인 암호를 입력하고 **[항상 허용]**을 누르세요.
+
+빌드가 끝나면 어떤 인증서로 서명했는지 출력됩니다. 이 방식으로 **처음** 빌드했을 때만 예전 권한 기록과 서명이 달라 한 번 다시 허용해야 합니다. 앱의 권한 화면에서 **[권한 기록 초기화 후 다시 시작]**을 누르거나 아래 명령을 실행한 뒤 다시 허용하세요.
 
 ```bash
-security find-identity -v -p codesigning        # 인증서 이름 확인
-CODESIGN_IDENTITY="Apple Development: 이름 (TEAMID)" ./scripts/build_app.sh
+tccutil reset ScreenCapture com.pagesnap.app
+tccutil reset Accessibility com.pagesnap.app
 ```
 
-권한이 꼬였을 때는 시스템 설정 › 개인정보 보호 및 보안 › 화면 및 시스템 오디오 기록 / 손쉬운 사용 목록에서 PageSnap을 제거(−)한 뒤 앱을 다시 실행해 허용하면 됩니다.
+인증서를 만들지 않으려면 `PAGESNAP_NO_CERT=1 ./scripts/build_app.sh` (ad-hoc 서명, 재빌드마다 권한 재허용 필요).
 
 ### Xcode에서 개발
 
@@ -103,6 +108,7 @@ swift test
 
 | 증상 | 확인할 점 |
 |---|---|
+| 시스템 설정에서 켜져 있는데 앱이 권한을 인식하지 못함 | 예전 빌드의 권한 기록입니다. 권한 화면의 [권한 기록 초기화 후 다시 시작]을 누르고 다시 허용하세요 |
 | 페이지가 넘어가지 않음 | 카운트다운 중 책 본문을 클릭했는지, 손쉬운 사용 권한이 켜져 있는지, 뷰어의 넘김 키가 맞는지 |
 | 첫 장 뒤 바로 종료됨 | 넘김 키가 뷰어에 전달되지 않은 경우입니다. 위 항목을 확인하세요 |
 | 캡처가 검게 나옴 | 화면 기록 권한 확인. 일부 뷰어는 화면 캡처 방지 기능이 있으며 PageSnap은 이를 우회하지 않습니다 |

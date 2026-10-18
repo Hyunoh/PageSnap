@@ -52,6 +52,26 @@ final class Permissions {
         refresh()
     }
 
+    /// 시스템 설정에서 켜져 있는데도 인식되지 않을 때: 예전 빌드(다른 서명)의 권한 기록을 지우고 다시 시작한다.
+    /// 다시 시작한 뒤 두 권한을 한 번 더 허용하면 된다.
+    func resetAndRelaunch() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.pagesnap.app"
+        for service in ["ScreenCapture", "Accessibility"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            process.arguments = ["reset", service, bundleID]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                process.waitUntilExit()
+            } catch {
+                continue
+            }
+        }
+        relaunch()
+    }
+
     /// 화면 기록 권한은 앱을 다시 시작해야 적용되는 경우가 있다.
     func relaunch() {
         let config = NSWorkspace.OpenConfiguration()

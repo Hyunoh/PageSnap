@@ -41,6 +41,19 @@ struct OnboardingView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
+            VStack(alignment: .leading, spacing: 8) {
+                Text("시스템 설정에서 켜져 있는데도 여기서 인식되지 않나요?")
+                    .font(.callout.weight(.semibold))
+                Text("앱을 새로 빌드해 서명이 바뀌면, macOS가 예전 앱의 권한으로 기억하고 있어 새 앱을 인식하지 못합니다. 아래 버튼으로 예전 권한 기록을 지우고 다시 시작한 뒤, 두 권한을 한 번 더 허용하세요. 빌드 스크립트가 같은 인증서로 서명하므로 그 뒤로는 다시 빌드해도 유지됩니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("권한 기록 초기화 후 다시 시작") { permissions.resetAndRelaunch() }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
             HStack {
                 Button("앱 다시 시작") { permissions.relaunch() }
                 Spacer()
