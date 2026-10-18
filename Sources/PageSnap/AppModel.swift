@@ -44,6 +44,9 @@ final class AppModel {
     @ObservationIgnored weak var mainWindow: NSWindow?
     @ObservationIgnored var openMainWindowAction: (() -> Void)?
     @ObservationIgnored private let regionSelector = RegionSelector()
+    @ObservationIgnored private let regionOutline = RegionOutline()
+    /// 영역 지정 오버레이가 떠 있는 동안에는 테두리를 숨긴다.
+    private var isSelectingRegion = false
     @ObservationIgnored private var screenObserver: NSObjectProtocol?
     @ObservationIgnored private var didCheckRecovery = false
     private var workTask: Task<Void, Never>?
@@ -58,6 +61,31 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshDisplays() }
+        }
+        trackRegionOutline()
+    }
+
+    // MARK: - 캡처 영역 테두리
+
+    /// 테두리를 그릴 영역 (없으면 숨김).
+    private var outlineTarget: (displayID: CGDirectDisplayID, rect: CGRect)? {
+        guard !isSelectingRegion, let region = selectedRegion, let display = selectedDisplay else { return nil }
+        // 설정 화면을 보는 동안과 캡처 중(카운트다운·일시정지 포함)에 표시한다.
+        guard screen == .settings || isCapturing else { return nil }
+        return (display.displayID, CGRect(x: region.x, y: region.y, width: region.width, height: region.height))
+    }
+
+    /// 관련 상태(영역, 디스플레이, 화면, 캡처 상태)가 바뀔 때마다 테두리를 갱신한다.
+    private func trackRegionOutline() {
+        let target = withObservationTracking {
+            outlineTarget
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.trackRegionOutline() }
+        }
+        if let target, let screen = DisplayService.screen(for: target.displayID) {
+            regionOutline.show(region: target.rect, on: screen)
+        } else {
+            regionOutline.hide()
         }
     }
 
@@ -116,8 +144,10 @@ final class AppModel {
             return
         }
         hideMainWindow()
+        isSelectingRegion = true
         regionSelector.begin(on: screen, scale: display.scale, initial: selectedRegion) { [weak self] region in
             guard let self else { return }
+            self.isSelectingRegion = false
             if let region {
                 self.settings.regions[display.uuid] = region
             }
@@ -429,6 +459,7 @@ final class AppModel {
     }
 
     func applicationWillTerminate() {
+        regionOutline.hide()
         workTask?.cancel()
         session?.tearDown()
     }

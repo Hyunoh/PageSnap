@@ -162,6 +162,13 @@ private struct RegionRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                if model.selectedRegion != nil {
+                    Text("지정한 영역은 화면에 회색 테두리로 표시됩니다 (캡처에는 찍히지 않음).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 300, alignment: .leading)
+                }
                 if let height = capturePixelHeight, height < 1400 {
                     Text("⚠ 캡처 높이 \(height)px — 글자 인식과 Kindle 선명도가 떨어집니다. 뷰어를 확대하거나 영역을 크게 지정하세요.")
                         .font(.caption)
