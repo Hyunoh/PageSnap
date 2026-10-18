@@ -84,6 +84,12 @@ public struct BookDocument: Sendable, Equatable {
     public var headingCount: Int { blocks.filter { $0.kind == .heading }.count }
     public var paragraphCount: Int { blocks.filter { $0.kind == .paragraph }.count }
 
+    /// 여러 줄 제목을 목차용 한 줄로 (줄바꿈·연 구분 → 공백 하나).
+    public static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     /// 장 제목(2단계)마다 장을 나눈다. 절 제목(3단계)은 장 안에 남는다.
     /// 제목이 없으면 `pagesPerChunk`쪽 단위로 나눈다.
     public func chapters(pagesPerChunk: Int = 30) -> [BookChapter] {
@@ -95,7 +101,7 @@ public struct BookDocument: Sendable, Equatable {
             for block in blocks {
                 if block.kind == .heading, block.headingLevel <= 2 {
                     if !current.blocks.isEmpty { chapters.append(current) }
-                    current = BookChapter(title: block.text, blocks: [block])
+                    current = BookChapter(title: Self.oneLine(block.text), blocks: [block])
                 } else {
                     current.blocks.append(block)
                 }

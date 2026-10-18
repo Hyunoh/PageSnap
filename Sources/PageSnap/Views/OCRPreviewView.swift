@@ -246,6 +246,7 @@ private struct BlockPreview: View {
             }
             content
         }
+        .padding(.leading, block.style.inset * 300)
         .frame(maxWidth: .infinity, alignment: frameAlignment)
         .padding(.top, block.style.spaceBefore ? 14 : 0)
     }
@@ -317,6 +318,7 @@ private struct BlockPreview: View {
         case .smaller: t.append("더 작은 글씨")
         case .normal: break
         }
+        if block.style.inset > 0 { t.append("왼쪽 여백 \(Int((block.style.inset * 100).rounded()))%") }
         if block.text.contains("\n"), block.kind != .epigraph { t.append("줄바꿈 유지") }
         if block.continuesToNext { t.append("↪ 다음 쪽과 이어 붙임") }
         return t

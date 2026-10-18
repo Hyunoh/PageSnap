@@ -63,6 +63,32 @@ public enum HanjaSupport {
         return candidateCount <= max(originalCount * 2, originalCount + 4)
     }
 
+    /// 한자 모델이 다시 읽은 글자에서 괄호 안 한자만 꺼낸다.
+    /// - Returns: `enclosed`는 괄호가 양쪽 다 찍혀 구간 전체를 읽었다고 볼 수 있는지.
+    ///   괄호가 없으면 앞뒤의 한자 아닌 글자(여백에 걸린 조각)를 잘라 낸다.
+    public static func extractReread(_ text: String) -> (text: String, enclosed: Bool)? {
+        let opens: Set<Character> = ["(", "（"], closes: Set<Character> = [")", "）"]
+        var body = Substring(text)
+        var enclosed = false
+        if let open = text.firstIndex(where: { opens.contains($0) }),
+           let close = text[text.index(after: open)...].firstIndex(where: { closes.contains($0) }) {
+            body = text[text.index(after: open)..<close]
+            enclosed = true
+        }
+        // 한자 모델은 一(한 일)을 하이픈·장음 기호로 읽기도 한다
+        var scalars = Array(body.unicodeScalars)
+        for i in scalars.indices where "-‐–—ー－".unicodeScalars.contains(scalars[i]) {
+            let neighbors = [i > 0 ? scalars[i - 1] : nil, i + 1 < scalars.count ? scalars[i + 1] : nil].compactMap { $0 }
+            if neighbors.contains(where: isIdeograph) { scalars[i] = "一" }
+        }
+        if !enclosed {
+            while let f = scalars.first, !isIdeograph(f) { scalars.removeFirst() }
+            while let l = scalars.last, !isIdeograph(l) { scalars.removeLast() }
+        }
+        let result = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespaces)
+        return result.isEmpty ? nil : (result, enclosed)
+    }
+
     /// 원문의 구간들을 바꿔 새 문자열을 만든다. 겹치는 구간은 앞의 것만 적용한다.
     public static func apply(_ replacements: [(range: Range<String.Index>, text: String)], to text: String) -> String {
         var result = ""

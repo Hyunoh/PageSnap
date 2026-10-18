@@ -143,8 +143,8 @@ public struct EPUBBuilder: Sendable {
         """
         body { margin: 0; padding: 0; }
         p { margin: 0; text-indent: 1em; line-height: 1.6; text-align: justify; }
-        h2 { margin: 2em 0 1em; font-size: 1.3em; font-weight: bold; text-align: left; page-break-before: always; page-break-after: avoid; }
-        h3 { margin: 1.5em 0 0.7em; font-size: 1.1em; font-weight: bold; text-align: left; page-break-after: avoid; }
+        h2 { margin: 2em 0 1em; font-size: 1.3em; font-weight: bold; line-height: 1.5; text-align: left; page-break-before: always; page-break-after: avoid; }
+        h3 { margin: 1.5em 0 0.7em; font-size: 1.1em; font-weight: bold; line-height: 1.5; text-align: left; page-break-after: avoid; }
         .noindent, .center, .right, .scene, blockquote p, .footnote p { text-indent: 0; }
         .space { margin-top: 1em; }
         .center { text-align: center; }
@@ -155,7 +155,7 @@ public struct EPUBBuilder: Sendable {
         p.list { padding-left: 1.5em; text-indent: -1.5em; }
         blockquote { margin: 1em 1.5em; }
         blockquote.epigraph { margin: 1.5em 2em; }
-        blockquote.epigraph p { margin: 0 0 0.8em; text-align: left; }
+        blockquote.epigraph p { margin: 0 0 0.8em; text-align: left; font-size: 1.2em; line-height: 1.7; }
         blockquote.epigraph.center p { text-align: center; }
         .footnote { margin-top: 1em; padding-top: 0.3em; border-top: 1px solid #999999; font-size: 0.85em; }
         .page-image { margin: 1em 0; text-align: center; page-break-inside: avoid; }
@@ -187,10 +187,15 @@ public struct EPUBBuilder: Sendable {
         return c
     }
 
-    static func attributes(classes: [String], color: ColorRGB?) -> String {
+    static func attributes(classes: [String], color: ColorRGB?, inset: Double = 0) -> String {
         var a = ""
         if !classes.isEmpty { a += #" class="\#(classes.joined(separator: " "))""# }
-        if let color { a += #" style="color: \#(color.hex)""# }
+        var css: [String] = []
+        if let color { css.append("color: \(color.hex)") }
+        // 왼쪽 들여쓰기는 화면 너비 비율로 (Kindle의 좁은 화면에서도 원문과 같은 비례)
+        let percent = Int((inset * 100).rounded())
+        if percent > 0 { css.append("margin-left: \(percent)%") }
+        if !css.isEmpty { a += #" style="\#(css.joined(separator: "; "))""# }
         return a
     }
 
@@ -206,20 +211,20 @@ public struct EPUBBuilder: Sendable {
             let level = block.headingLevel >= 3 ? 3 : 2
             let id = level == 3 ? #" id="\#(sectionID)""# : ""
             let cls = classes(for: style, includeIndent: false).filter { $0 != "space" }
-            return "<h\(level)\(id)\(attributes(classes: cls, color: style.color))>\(inline(block.text))</h\(level)>"
+            return "<h\(level)\(id)\(attributes(classes: cls, color: style.color, inset: style.inset))>\(inline(block.text))</h\(level)>"
         case .paragraph:
-            return "<p\(attributes(classes: classes(for: style, includeIndent: true), color: style.color))>\(inline(block.text))</p>"
+            return "<p\(attributes(classes: classes(for: style, includeIndent: true), color: style.color, inset: style.inset))>\(inline(block.text))</p>"
         case .listItem:
             return "<p\(attributes(classes: ["list"] + classes(for: style, includeIndent: false), color: style.color))>\(inline(block.text))</p>"
         case .scene:
             return "<p\(attributes(classes: ["scene"] + classes(for: style, includeIndent: false).filter { $0 != "center" }, color: style.color))>\(inline(block.text))</p>"
         case .blockquote:
             let p = "<p\(attributes(classes: style.indented ? [] : ["noindent"], color: nil))>\(inline(block.text))</p>"
-            return "<blockquote\(attributes(classes: classes(for: style, includeIndent: false), color: style.color))>\(p)</blockquote>"
+            return "<blockquote\(attributes(classes: classes(for: style, includeIndent: false), color: style.color, inset: style.inset))>\(p)</blockquote>"
         case .epigraph:
             let stanzas = block.text.components(separatedBy: "\n\n").map { "<p>\(inline($0))</p>" }.joined()
             let cls = ["epigraph"] + classes(for: style, includeIndent: false)
-            return "<blockquote\(attributes(classes: cls, color: style.color))>\(stanzas)</blockquote>"
+            return "<blockquote\(attributes(classes: cls, color: style.color, inset: style.inset))>\(stanzas)</blockquote>"
         case .footnote:
             return "<div class=\"footnote\"><p\(attributes(classes: [], color: style.color))>\(inline(block.text))</p></div>"
         case .image:
@@ -231,7 +236,7 @@ public struct EPUBBuilder: Sendable {
     static func sections(of chapter: BookChapter, chapterNumber: Int) -> [(id: String, title: String)] {
         var result: [(id: String, title: String)] = []
         for block in chapter.blocks where block.kind == .heading && block.headingLevel >= 3 {
-            result.append((sectionID(chapter: chapterNumber, number: result.count + 1), block.text))
+            result.append((sectionID(chapter: chapterNumber, number: result.count + 1), BookDocument.oneLine(block.text)))
         }
         return result
     }

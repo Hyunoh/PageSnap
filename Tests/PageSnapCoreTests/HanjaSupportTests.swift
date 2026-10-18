@@ -40,4 +40,17 @@ final class HanjaSupportTests: XCTestCase {
         let fixed = HanjaSupport.apply([(ranges[0], "旅順"), (ranges[1], "遺墨")], to: text)
         XCTAssertEqual(fixed, "뤼순(旅順) 유묵(遺墨)")
     }
+
+    func testExtractReread() {
+        // 괄호까지 넉넉히 읽은 결과에서 괄호 사이만
+        XCTAssertEqual(HanjaSupport.extractReread("：（旅順）")?.text, "旅順")
+        XCTAssertEqual(HanjaSupport.extractReread("号（遺墨）OH")?.enclosed, true)
+        // 一을 하이픈으로 읽은 경우
+        XCTAssertEqual(HanjaSupport.extractReread("（-日不讀書 口中生荊棘）.")?.text, "一日不讀書 口中生荊棘")
+        // 괄호가 없으면 앞뒤 조각을 잘라 냄
+        let partial = HanjaSupport.extractReread("E上天下唯我獨尊）OICI")
+        XCTAssertEqual(partial?.text, "上天下唯我獨尊")
+        XCTAssertEqual(partial?.enclosed, false)
+        XCTAssertNil(HanjaSupport.extractReread("()"))
+    }
 }

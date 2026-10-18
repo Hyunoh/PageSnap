@@ -75,14 +75,17 @@ public struct BlockStyle: Sendable, Equatable {
     public var size: SizeClass
     /// 강조색 (검정·회색이면 nil)
     public var color: ColorRGB?
+    /// 블록 전체를 오른쪽으로 들여 쓴 정도 (본문 너비 비율, 0~0.3). 출처·인용 줄처럼 왼쪽이 통째로 빈 블록.
+    public var inset: Double
 
     public init(indented: Bool = true, spaceBefore: Bool = false, alignment: BlockAlignment = .start,
-                size: SizeClass = .normal, color: ColorRGB? = nil) {
+                size: SizeClass = .normal, color: ColorRGB? = nil, inset: Double = 0) {
         self.indented = indented
         self.spaceBefore = spaceBefore
         self.alignment = alignment
         self.size = size
         self.color = color
+        self.inset = inset
     }
 
     public static let plain = BlockStyle()

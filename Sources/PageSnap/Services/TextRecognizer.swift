@@ -67,20 +67,33 @@ enum TextRecognizer {
         var replacements: [(range: Range<String.Index>, text: String)] = []
         for range in ranges {
             guard let box = (try? candidate.boundingBox(for: range))?.boundingBox,
-                  let crop = cropForRecognition(image, normalized: box),
-                  let reread = recognizeHanja(crop),
+                  let reread = rereadHanja(image, normalized: box),
                   HanjaSupport.shouldReplace(original: String(text[range]), candidate: reread) else { continue }
             replacements.append((range: range, text: reread))
         }
         return HanjaSupport.apply(replacements, to: text)
     }
 
-    /// 구간 둘레에 여백을 두고 잘라 낸다. 작은 조각은 2배로 키워 인식률을 높인다.
-    private static func cropForRecognition(_ image: CGImage, normalized b: CGRect) -> CGImage? {
+    /// 깨진 글자의 위치는 부정확하므로 좌우로 넉넉히 잘라 괄호까지 함께 읽고, 괄호 사이만 꺼낸다.
+    /// 괄호가 양쪽 다 읽힌 결과를 우선하고, 없으면 좁게 자른 결과를 쓴다.
+    private static func rereadHanja(_ image: CGImage, normalized box: CGRect) -> String? {
+        var fallback: String?
+        for padX in [1.0, 2.0, 0.3] as [CGFloat] {
+            guard let crop = cropForRecognition(image, normalized: box, padX: padX),
+                  let raw = recognizeHanja(crop),
+                  let extracted = HanjaSupport.extractReread(raw) else { continue }
+            if extracted.enclosed { return extracted.text }
+            if fallback == nil || padX < 1 { fallback = extracted.text }
+        }
+        return fallback
+    }
+
+    /// 구간 둘레에 여백을 두고 잘라 낸다 (가로 여백 = 글자 높이 × padX). 작은 조각은 2배로 키워 인식률을 높인다.
+    private static func cropForRecognition(_ image: CGImage, normalized b: CGRect, padX: CGFloat) -> CGImage? {
         let W = CGFloat(image.width), H = CGFloat(image.height)
         var rect = CGRect(x: b.minX * W, y: (1 - b.maxY) * H, width: b.width * W, height: b.height * H)
-        let pad = rect.height * 0.3
-        rect = rect.insetBy(dx: -pad, dy: -pad).intersection(CGRect(x: 0, y: 0, width: W, height: H)).integral
+        rect = rect.insetBy(dx: -rect.height * padX, dy: -rect.height * 0.3)
+            .intersection(CGRect(x: 0, y: 0, width: W, height: H)).integral
         guard rect.width >= 4, rect.height >= 4, let cropped = image.cropping(to: rect) else { return nil }
 
         let scale: CGFloat = rect.height < 80 ? 2 : 1
@@ -104,9 +117,7 @@ enum TextRecognizer {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do { try handler.perform([request]) } catch { return nil }
         let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-        // 여백에 걸린 괄호는 버린다
-        let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: "()（）[]").union(.whitespacesAndNewlines))
-        return trimmed.isEmpty ? nil : trimmed
+        return text.isEmpty ? nil : text
     }
 
     /// 여러 쪽을 동시에 2쪽씩 인식한다. 결과는 쪽 순서대로 돌려준다.
