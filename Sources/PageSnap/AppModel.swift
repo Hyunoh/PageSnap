@@ -41,13 +41,18 @@ final class AppModel {
     /// 기존 PDF 가져오기 진행률
     private(set) var importProgress: (done: Int, total: Int)?
 
-    @ObservationIgnored weak var mainWindow: NSWindow?
+    @ObservationIgnored weak var mainWindow: NSWindow? {
+        didSet { refreshWindowFront() }
+    }
     @ObservationIgnored var openMainWindowAction: (() -> Void)?
     @ObservationIgnored private let regionSelector = RegionSelector()
     @ObservationIgnored private let regionOutline = RegionOutline()
     /// 영역 지정 오버레이가 떠 있는 동안에는 테두리를 숨긴다.
     private var isSelectingRegion = false
     @ObservationIgnored private var screenObserver: NSObjectProtocol?
+    /// PageSnap 창이 앞에 보이는 중인지 (앱 활성 + 창 보임 + 최소화 아님)
+    private var isMainWindowFront = false
+    @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var didCheckRecovery = false
     private var workTask: Task<Void, Never>?
 
@@ -62,16 +67,49 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshDisplays() }
         }
+        observeWindowState()
         trackRegionOutline()
     }
 
     // MARK: - 캡처 영역 테두리
 
+    /// 앱 활성화·창 최소화 등이 바뀔 때 창 표시 상태를 다시 계산한다.
+    private func observeWindowState() {
+        let names: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.willCloseNotification,
+            NSWindow.didChangeOcclusionStateNotification
+        ]
+        windowObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                // 창 닫힘 알림은 닫히기 전에 오므로 다음 차례에 확인한다
+                Task { @MainActor in self?.refreshWindowFront() }
+            }
+        }
+    }
+
+    private func refreshWindowFront() {
+        let front: Bool
+        if let window = mainWindow {
+            front = NSApp.isActive && window.isVisible && !window.isMiniaturized
+        } else {
+            front = false
+        }
+        if front != isMainWindowFront { isMainWindowFront = front }
+    }
+
     /// 테두리를 그릴 영역 (없으면 숨김).
     private var outlineTarget: (displayID: CGDirectDisplayID, rect: CGRect)? {
         guard !isSelectingRegion, let region = selectedRegion, let display = selectedDisplay else { return nil }
-        // 설정 화면을 보는 동안과 캡처 중(카운트다운·일시정지 포함)에 표시한다.
-        guard screen == .settings || isCapturing else { return nil }
+        // PageSnap 창이 앞에 있고 설정 화면을 보는 동안에만 표시한다.
+        // 앱을 최소화하거나 다른 앱을 쓰는 동안, 캡처 중에는 숨긴다.
+        guard screen == .settings, isMainWindowFront else { return nil }
         return (display.displayID, CGRect(x: region.x, y: region.y, width: region.width, height: region.height))
     }
 
@@ -443,12 +481,14 @@ final class AppModel {
 
     func hideMainWindow() {
         mainWindow?.orderOut(nil)
+        refreshWindowFront()
     }
 
     func showMainWindow() {
         NSApp.activate()
         if let mainWindow {
             mainWindow.makeKeyAndOrderFront(nil)
+            refreshWindowFront()
         } else {
             openMainWindowAction?()
         }

@@ -91,17 +91,16 @@ public struct EPUBBuilder: Sendable {
         for (i, chapter) in chapters.enumerated() {
             let path = Self.chapterPath(i + 1)
             var body = ""
+            var sectionNumber = 0
             for block in chapter.blocks {
-                switch block.kind {
-                case .heading:
-                    body += "<h2>\(XMLText.escape(block.text))</h2>\n"
-                case .paragraph:
-                    body += "<p>\(XMLText.escape(block.text))</p>\n"
-                case .image:
+                if block.kind == .image {
                     guard images[block.page] != nil else { continue }
                     usedImages.append(block.page)
                     body += #"<div class="page-image"><img src="\#(Self.imagePath(page: block.page))" alt="\#(block.page)쪽"/></div>"# + "\n"
+                    continue
                 }
+                if block.kind == .heading, block.headingLevel >= 3 { sectionNumber += 1 }
+                body += Self.render(block, sectionID: Self.sectionID(chapter: i + 1, number: sectionNumber)) + "\n"
             }
             entries.append(ZipEntry(path: "OEBPS/" + path, text: xhtml(title: chapter.title, body: body)))
             manifest.append(#"<item id="ch\#(i + 1)" href="\#(path)" media-type="application/xhtml+xml"/>"#)
@@ -144,12 +143,97 @@ public struct EPUBBuilder: Sendable {
         """
         body { margin: 0; padding: 0; }
         p { margin: 0; text-indent: 1em; line-height: 1.6; text-align: justify; }
-        h2 { margin: 2em 0 1em; font-size: 1.3em; font-weight: bold; text-align: left; page-break-after: avoid; }
+        h2 { margin: 2em 0 1em; font-size: 1.3em; font-weight: bold; text-align: left; page-break-before: always; page-break-after: avoid; }
+        h3 { margin: 1.5em 0 0.7em; font-size: 1.1em; font-weight: bold; text-align: left; page-break-after: avoid; }
+        .noindent, .center, .right, .scene, blockquote p, .footnote p { text-indent: 0; }
+        .space { margin-top: 1em; }
+        .center { text-align: center; }
+        .right { text-align: right; }
+        .small { font-size: 0.88em; }
+        .smaller { font-size: 0.75em; }
+        .scene { text-align: center; margin: 1em 0; }
+        p.list { padding-left: 1.5em; text-indent: -1.5em; }
+        blockquote { margin: 1em 1.5em; }
+        blockquote.epigraph { margin: 1.5em 2em; }
+        blockquote.epigraph p { margin: 0 0 0.8em; text-align: left; }
+        blockquote.epigraph.center p { text-align: center; }
+        .footnote { margin-top: 1em; padding-top: 0.3em; border-top: 1px solid #999999; font-size: 0.85em; }
         .page-image { margin: 1em 0; text-align: center; page-break-inside: avoid; }
         .page-image img { max-width: 100%; max-height: 95vh; }
         .cover { margin: 0; padding: 0; text-align: center; }
         .cover img { max-width: 100%; max-height: 100vh; }
         """
+    }
+
+    // MARK: - 블록 → XHTML
+
+    static func sectionID(chapter: Int, number: Int) -> String { "sec-\(chapter)-\(number)" }
+
+    /// 편집 효과를 CSS 클래스로.
+    static func classes(for style: BlockStyle, includeIndent: Bool) -> [String] {
+        var c: [String] = []
+        if includeIndent, !style.indented, style.alignment == .start { c.append("noindent") }
+        if style.spaceBefore { c.append("space") }
+        switch style.alignment {
+        case .center: c.append("center")
+        case .end: c.append("right")
+        case .start: break
+        }
+        switch style.size {
+        case .small: c.append("small")
+        case .smaller: c.append("smaller")
+        case .normal: break
+        }
+        return c
+    }
+
+    static func attributes(classes: [String], color: RGBColor?) -> String {
+        var a = ""
+        if !classes.isEmpty { a += #" class="\#(classes.joined(separator: " "))""# }
+        if let color { a += #" style="color: \#(color.hex)""# }
+        return a
+    }
+
+    /// 줄바꿈(\n)은 <br/>로, 연(\n\n)은 문단으로.
+    static func inline(_ text: String) -> String {
+        XMLText.escape(text).replacingOccurrences(of: "\n", with: "<br/>")
+    }
+
+    static func render(_ block: BookBlock, sectionID: String) -> String {
+        let style = block.style
+        switch block.kind {
+        case .heading:
+            let level = block.headingLevel >= 3 ? 3 : 2
+            let id = level == 3 ? #" id="\#(sectionID)""# : ""
+            let cls = classes(for: style, includeIndent: false).filter { $0 != "space" }
+            return "<h\(level)\(id)\(attributes(classes: cls, color: style.color))>\(inline(block.text))</h\(level)>"
+        case .paragraph:
+            return "<p\(attributes(classes: classes(for: style, includeIndent: true), color: style.color))>\(inline(block.text))</p>"
+        case .listItem:
+            return "<p\(attributes(classes: ["list"] + classes(for: style, includeIndent: false), color: style.color))>\(inline(block.text))</p>"
+        case .scene:
+            return "<p\(attributes(classes: ["scene"] + classes(for: style, includeIndent: false).filter { $0 != "center" }, color: style.color))>\(inline(block.text))</p>"
+        case .blockquote:
+            let p = "<p\(attributes(classes: style.indented ? [] : ["noindent"], color: nil))>\(inline(block.text))</p>"
+            return "<blockquote\(attributes(classes: classes(for: style, includeIndent: false), color: style.color))>\(p)</blockquote>"
+        case .epigraph:
+            let stanzas = block.text.components(separatedBy: "\n\n").map { "<p>\(inline($0))</p>" }.joined()
+            let cls = ["epigraph"] + classes(for: style, includeIndent: false)
+            return "<blockquote\(attributes(classes: cls, color: style.color))>\(stanzas)</blockquote>"
+        case .footnote:
+            return "<div class=\"footnote\"><p\(attributes(classes: [], color: style.color))>\(inline(block.text))</p></div>"
+        case .image:
+            return ""
+        }
+    }
+
+    /// 장 안의 절 제목들 (목차 하위 항목).
+    static func sections(of chapter: BookChapter, chapterNumber: Int) -> [(id: String, title: String)] {
+        var result: [(id: String, title: String)] = []
+        for block in chapter.blocks where block.kind == .heading && block.headingLevel >= 3 {
+            result.append((sectionID(chapter: chapterNumber, number: result.count + 1), block.text))
+        }
+        return result
     }
 
     private var modifiedString: String {
@@ -178,7 +262,13 @@ public struct EPUBBuilder: Sendable {
     private func navXHTML(title: String, chapters: [BookChapter]) -> String {
         var items = ""
         for (i, ch) in chapters.enumerated() {
-            items += #"<li><a href="\#(Self.chapterPath(i + 1))">\#(XMLText.escape(ch.title))</a></li>"# + "\n"
+            let path = Self.chapterPath(i + 1)
+            let sections = Self.sections(of: ch, chapterNumber: i + 1)
+            var sub = ""
+            if !sections.isEmpty {
+                sub = "<ol>" + sections.map { #"<li><a href="\#(path)#\#($0.id)">\#(XMLText.escape($0.title))</a></li>"# }.joined() + "</ol>"
+            }
+            items += #"<li><a href="\#(path)">\#(XMLText.escape(ch.title))</a>"# + sub + "</li>\n"
         }
         return """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -201,18 +291,25 @@ public struct EPUBBuilder: Sendable {
 
     private func tocNCX(title: String, chapters: [BookChapter]) -> String {
         var points = ""
+        var order = 0
         for (i, ch) in chapters.enumerated() {
-            points += """
-            <navPoint id="np\(i + 1)" playOrder="\(i + 1)"><navLabel><text>\(XMLText.escape(ch.title))</text></navLabel><content src="\(Self.chapterPath(i + 1))"/></navPoint>
-
-            """
+            let path = Self.chapterPath(i + 1)
+            order += 1
+            var sub = ""
+            for section in Self.sections(of: ch, chapterNumber: i + 1) {
+                order += 1
+                sub += #"<navPoint id="np\#(order)" playOrder="\#(order)"><navLabel><text>\#(XMLText.escape(section.title))</text></navLabel><content src="\#(path)#\#(section.id)"/></navPoint>"#
+            }
+            let chapterOrder = order - Self.sections(of: ch, chapterNumber: i + 1).count
+            points += #"<navPoint id="np\#(chapterOrder)" playOrder="\#(chapterOrder)"><navLabel><text>\#(XMLText.escape(ch.title))</text></navLabel><content src="\#(path)"/>"#
+                + sub + "</navPoint>\n"
         }
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
         <head>
         <meta name="dtb:uid" content="urn:uuid:\(identifier)"/>
-        <meta name="dtb:depth" content="1"/>
+        <meta name="dtb:depth" content="2"/>
         <meta name="dtb:totalPageCount" content="0"/>
         <meta name="dtb:maxPageNumber" content="0"/>
         </head>

@@ -3,7 +3,10 @@ import Foundation
 /// 인식된 줄의 역할.
 public enum LineRole: String, Sendable, Equatable {
     case body
+    /// 본문보다 큰 글씨 (제목 후보)
     case heading
+    /// 큰 글씨 여러 줄로 된 제사·인용문
+    case quote
     /// 쪽마다 반복되는 머리글·꼬리글 (지움)
     case runningHeader
     /// 쪽 번호 (지움)
@@ -17,25 +20,46 @@ public struct AnalyzedLine: Sendable, Equatable {
     public var box: NormalizedRect
     public var confidence: Double
     public var role: LineRole
+    public var color: RGBColor?
 }
 
+/// 원문 조판에서 감지한 블록 종류.
 public enum PageBlockKind: String, Sendable, Equatable {
     case heading
     case paragraph
+    /// 큰 글씨 여러 줄의 제사·인용문 (줄바꿈·연 유지, 목차 제외)
+    case epigraph
+    /// 왼쪽이 통째로 들여 쓰인 인용 단락
+    case blockquote
+    /// 장면 전환 기호 (*, ⁂, ◆ …)
+    case scene
+    /// 쪽 아래 작은 글씨 각주
+    case footnote
+    /// 목록 항목 (•, 1., ①, 가. …)
+    case listItem
 }
 
-/// 한 쪽 안에서 재구성한 제목 또는 문단.
+/// 한 쪽 안에서 재구성한 블록.
 public struct PageBlock: Sendable, Equatable {
     public var kind: PageBlockKind
+    /// 줄바꿈을 유지할 곳은 `\n`, 연(빈 줄)은 `\n\n`
     public var text: String
+    public var style: BlockStyle
+    /// 제목 단계: 2 = 장, 3 = 절
+    public var headingLevel: Int
     /// 앞 쪽 마지막 문단에 이어 붙는다.
     public var continuesFromPrevious = false
     /// 다음 쪽 첫 문단이 여기에 이어 붙는다.
     public var continuesToNext = false
+    /// 제목 단계를 정할 때 쓰는 글자 높이
+    var measure: Double = 0
 
-    public init(kind: PageBlockKind, text: String, continuesFromPrevious: Bool = false, continuesToNext: Bool = false) {
+    public init(kind: PageBlockKind, text: String, style: BlockStyle = .plain, headingLevel: Int = 2,
+                continuesFromPrevious: Bool = false, continuesToNext: Bool = false) {
         self.kind = kind
         self.text = text
+        self.style = style
+        self.headingLevel = headingLevel
         self.continuesFromPrevious = continuesFromPrevious
         self.continuesToNext = continuesToNext
     }
@@ -54,20 +78,23 @@ public struct PageAnalysis: Sendable, Equatable {
     public var imageSuggestion: String?
 
     public var suggestsImage: Bool { imageSuggestion != nil }
-    /// 첫 문단이 들여쓰기로 시작하는지 (쪽 경계 이어 붙이기 판단용)
-    var firstParagraphIndented = true
 }
 
-/// OCR 결과(줄과 위치)를 책 구조(제목·문단)로 재구성한다. LLM 없이 위치와 크기만으로 판단한다.
+/// OCR 결과(줄의 위치·크기·색)를 책 구조로 재구성한다. LLM 없이 조판 규칙만으로 판단한다.
+///
+/// 감지하는 편집 기법: 첫 줄 들여쓰기, 문단 사이 빈 줄, 의도적 줄바꿈, 가운데·오른쪽 정렬, 블록 인용,
+/// 제사(큰 글씨 인용문), 제목 2단계, 작은 글씨, 각주, 목록, 장면 전환 기호, 강조색.
 public struct TextReconstructor: Sendable {
     public struct Options: Sendable, Equatable {
         /// 쪽 위·아래에서 머리글·쪽 번호를 찾는 영역 비율
         public var marginZone = 0.10
         /// 이 비율 이상의 쪽에서 반복되면 머리글로 본다
         public var repeatRatio = 0.3
-        /// 본문 줄 높이 대비 이 배수 이상이면 제목 후보
+        /// 본문 줄 높이 대비 이 배수 이상이면 큰 글씨(제목·제사)
         public var headingScale = 1.35
         public var maxHeadingLength = 40
+        /// 큰 글씨가 이 줄 수 이상 이어지면 제목이 아니라 인용문
+        public var epigraphMinLines = 3
         /// 글자가 이보다 적으면 이미지로 넣기를 권한다
         public var minChars = 40
         public var minConfidence = 0.5
@@ -95,7 +122,7 @@ public struct TextReconstructor: Sendable {
         let roled = merged.map { page in
             page.lines.map { line -> AnalyzedLine in
                 AnalyzedLine(text: line.text, box: line.box, confidence: line.confidence,
-                             role: marginRole(line, repeatedKeys: repeatedKeys) ?? .body)
+                             role: marginRole(line, repeatedKeys: repeatedKeys) ?? .body, color: line.color)
             }
         }
         let metrics = Metrics(pages: roled)
@@ -104,6 +131,7 @@ public struct TextReconstructor: Sendable {
         for (page, lines) in zip(merged, roled) {
             result.append(analyzePage(page, lines: lines, metrics: metrics))
         }
+        assignHeadingLevels(&result)
         linkAcrossPages(&result)
         return result
     }
@@ -137,7 +165,8 @@ public struct TextReconstructor: Sendable {
             return OCRLine(
                 text: parts.map(\.text).joined(separator: " "),
                 box: NormalizedRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY),
-                confidence: confidence
+                confidence: confidence,
+                color: parts.first { $0.color != nil }?.color
             )
         }
     }
@@ -176,6 +205,8 @@ public struct TextReconstructor: Sendable {
 
     private func marginRole(_ line: OCRLine, repeatedKeys: Set<String>) -> LineRole? {
         guard inMarginZone(line) else { return nil }
+        // 장식 기호만 있는 줄(장면 전환)은 지우지 않는다
+        if Self.isSceneBreakText(line.text) { return nil }
         if Self.isPageNumber(line.text) { return .pageNumber }
         let key = Self.marginKey(line.text)
         if key.isEmpty { return .pageNumber }
@@ -211,6 +242,11 @@ public struct TextReconstructor: Sendable {
             let s = values.sorted()
             return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
         }
+
+        /// 이 이상이면 새 문단
+        var paragraphGap: Double { lineGap + 0.6 * lineHeight }
+        /// 이 이상이면 빈 줄(문단 사이 여백)
+        var blankLineGap: Double { lineGap + 1.5 * lineHeight }
     }
 
     static func percentile(_ values: [Double], _ p: Double) -> Double? {
@@ -220,94 +256,248 @@ public struct TextReconstructor: Sendable {
         return s[i]
     }
 
+    // MARK: 줄 특징
+
+    /// 쪽 안에서 본 한 줄의 조판 특징.
+    struct LineInfo {
+        let line: AnalyzedLine
+        /// 본문 왼쪽 여백에서 들여 쓴 정도 (글자 수, em)
+        let indent: Double
+        /// 본문 너비 대비 왼쪽·오른쪽 빈 공간 비율
+        let leftGap: Double
+        let rightGap: Double
+        /// 본문 줄 높이 대비 이 줄 높이
+        let size: Double
+        /// 앞 줄과의 빈 공간 (쪽 첫 줄이면 nil)
+        let gapBefore: Double?
+
+        var text: String { line.text }
+        var centered: Bool { leftGap > 0.08 && rightGap > 0.08 && abs(leftGap - rightGap) < 0.05 }
+        var rightAligned: Bool { rightGap < 0.03 && leftGap > 0.3 }
+        var isShort: Bool { rightGap > 0.12 }
+        var isScene: Bool { TextReconstructor.isSceneBreakText(line.text) }
+        var hasListMarker: Bool { TextReconstructor.hasListMarker(line.text) }
+        var sizeClass: SizeClass { size <= 0.75 ? .smaller : (size <= 0.88 ? .small : .normal) }
+    }
+
+    static let sceneCharacters = CharacterSet(charactersIn: "*＊⁂◆◇○●■□~～·・…※—-=•◎☆★ ")
+
+    static func isSceneBreakText(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, t.count <= 9 else { return false }
+        return t.unicodeScalars.allSatisfy { sceneCharacters.contains($0) }
+    }
+
+    static func hasListMarker(_ text: String) -> Bool {
+        let pattern = #"^\s*([•▪◦‣●○■□▶►✓✔]\s*|[-–]\s+|\d{1,2}[.)]\s+|\(\d{1,2}\)\s*|[①-⑳]\s*|[가-하][.)]\s+)"#
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static func hasFootnoteMarker(_ text: String) -> Bool {
+        let pattern = #"^\s*(\d{1,2}\)|\*{1,3}|주\s?\d{1,2}[.)]?|\[\d{1,2}\]|[¹²³⁴⁵⁶⁷⁸⁹])"#
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static let openingQuotes: Set<Character> = ["“", "\"", "「", "『", "‘", "'", "《", "〈"]
+
     // MARK: 쪽 재구성
 
     private func analyzePage(_ page: OCRPage, lines input: [AnalyzedLine], metrics: Metrics) -> PageAnalysis {
         var lines = input
-        // 제목: 본문보다 확실히 큰 짧은 줄
+        // 큰 글씨 줄
         for i in lines.indices where lines[i].role == .body {
             if lines[i].box.height >= options.headingScale * metrics.lineHeight,
                lines[i].text.count <= options.maxHeadingLength {
                 lines[i].role = .heading
             }
         }
+        // 큰 글씨가 여러 줄 이어지거나 따옴표로 시작하면 제사·인용문
+        var content = lines.enumerated().filter { !$0.element.role.isRemoved }.map(\.offset)
+        var run: [Int] = []
+        func closeRun() {
+            if run.count >= options.epigraphMinLines
+                || (lines[run.first ?? 0].text.first.map { Self.openingQuotes.contains($0) } ?? false) {
+                for i in run { lines[i].role = .quote }
+            }
+            run = []
+        }
+        for i in content {
+            if lines[i].role == .heading { run.append(i) } else if !run.isEmpty { closeRun() }
+        }
+        if !run.isEmpty { closeRun() }
 
-        let content = lines.filter { !$0.role.isRemoved }
-        let bodyLines = content.filter { $0.role == .body }
-        let leftMargin = Self.percentile(bodyLines.map(\.box.x), 0.1) ?? 0
-        let rightEdge = Self.percentile(bodyLines.map(\.box.maxX), 0.9) ?? 1
+        // 본문 기준선: 보통 크기 본문 줄의 왼쪽 여백·오른쪽 끝
+        content = lines.indices.filter { !lines[$0].role.isRemoved }
+        let normal = content.map { lines[$0] }.filter {
+            $0.role == .body && $0.box.height > 0.88 * metrics.lineHeight && $0.box.height < options.headingScale * metrics.lineHeight
+        }
+        let reference = normal.isEmpty ? content.map { lines[$0] } : normal
+        let leftMargin = Self.percentile(reference.map(\.box.x), 0.1) ?? 0
+        let rightEdge = Self.percentile(reference.map(\.box.maxX), 0.9) ?? 1
         let textWidth = max(rightEdge - leftMargin, 0.01)
-        // 1글자(1em) 너비를 가로 정규화 단위로
-        let em = metrics.lineHeight * page.heightToWidth
+        let em = metrics.lineHeight * page.heightToWidth  // 1글자 너비 (가로 정규화 단위)
 
-        var blocks: [PageBlock] = []
-        var current: String?
-        var previous: AnalyzedLine?
-        var firstParagraphIndented = true
-        var isFirstParagraph = true
-
-        func flush() {
-            if let text = current { blocks.append(PageBlock(kind: .paragraph, text: text)) }
-            current = nil
+        var infos: [LineInfo] = []
+        var previousBottom: Double?
+        for i in content {
+            let l = lines[i]
+            infos.append(LineInfo(
+                line: l,
+                indent: max(0, l.box.x - leftMargin) / max(em, 0.0001),
+                leftGap: max(0, l.box.x - leftMargin) / textWidth,
+                rightGap: max(0, rightEdge - l.box.maxX) / textWidth,
+                size: l.box.height / metrics.lineHeight,
+                gapBefore: previousBottom.map { l.box.y - $0 }
+            ))
+            previousBottom = l.box.maxY
         }
 
-        for line in content {
-            if line.role == .heading {
-                flush()
-                if let last = blocks.last, last.kind == .heading, previous?.role == .heading {
-                    // 두 줄짜리 제목
-                    blocks[blocks.count - 1].text += " " + line.text
-                } else if blocks.count == 1, blocks[0].kind == .paragraph, blocks[0].text.count <= 12,
-                          !Self.endsSentence(blocks[0].text) {
-                    // "1장" 같은 작은 장 번호 + 큰 제목 → 하나의 제목
-                    blocks[0] = PageBlock(kind: .heading, text: blocks[0].text + " " + line.text)
+        // 블록 만들기
+        var blocks: [PageBlock] = []
+        var i = 0
+        while i < infos.count {
+            let role = infos[i].line.role
+            if role == .heading || role == .quote {
+                var group: [LineInfo] = []
+                while i < infos.count, infos[i].line.role == role { group.append(infos[i]); i += 1 }
+                if role == .quote {
+                    blocks.append(epigraphBlock(group, metrics: metrics))
                 } else {
-                    blocks.append(PageBlock(kind: .heading, text: line.text))
+                    appendHeading(group, to: &blocks, metrics: metrics)
                 }
-                previous = line
                 continue
             }
-
-            let indented = line.box.x - leftMargin > 0.7 * em
-            var startsParagraph = current == nil
-            if let prev = previous, current != nil {
-                let gap = line.box.y - prev.box.maxY
-                let prevShort = prev.box.maxX < rightEdge - 0.12 * textWidth
-                if gap > metrics.lineGap + 0.6 * metrics.lineHeight
-                    || indented
-                    || (prevShort && Self.endsSentence(prev.text)) {
-                    startsParagraph = true
-                }
+            var group: [LineInfo] = [infos[i]]
+            i += 1
+            while i < infos.count, infos[i].line.role == .body, !startsNewBlock(infos[i], after: group, metrics: metrics) {
+                group.append(infos[i])
+                i += 1
             }
-            if startsParagraph {
-                flush()
-                current = line.text
-                if isFirstParagraph {
-                    firstParagraphIndented = indented
-                    isFirstParagraph = false
-                }
-            } else {
-                current = Self.join(current ?? "", line.text)
-            }
-            previous = line
+            blocks.append(bodyBlock(group, metrics: metrics))
         }
-        flush()
 
-        let charCount = content.reduce(0) { $0 + $1.text.filter { !$0.isWhitespace }.count }
+        let contentLines = content.map { lines[$0] }
+        let charCount = contentLines.reduce(0) { $0 + $1.text.filter { !$0.isWhitespace }.count }
         let totalChars = input.reduce(0) { $0 + $1.text.count }
         let meanConfidence = input.isEmpty ? 0
             : input.reduce(0.0) { $0 + $1.confidence * Double($1.text.count) } / Double(max(totalChars, 1))
 
-        var analysis = PageAnalysis(
+        return PageAnalysis(
             index: page.index,
             lines: lines,
             blocks: blocks,
             charCount: charCount,
             meanConfidence: meanConfidence,
-            imageSuggestion: imageSuggestion(content: content, charCount: charCount, confidence: meanConfidence)
+            imageSuggestion: imageSuggestion(content: contentLines, charCount: charCount, confidence: meanConfidence)
         )
-        analysis.firstParagraphIndented = firstParagraphIndented
-        return analysis
+    }
+
+    /// 앞 블록에 이어 붙이지 않고 새 블록을 시작할지.
+    private func startsNewBlock(_ cur: LineInfo, after group: [LineInfo], metrics: Metrics) -> Bool {
+        guard let prev = group.last, let first = group.first else { return true }
+        if prev.isScene || cur.isScene { return true }
+        if cur.hasListMarker { return true }
+        if let gap = cur.gapBefore, gap > metrics.paragraphGap { return true }
+        if prev.sizeClass != cur.sizeClass { return true }
+        if prev.centered != cur.centered || prev.rightAligned != cur.rightAligned { return true }
+        let inListItem = first.hasListMarker
+        // 들여쓰기가 늘어나면 새 문단(첫 줄 들여쓰기) 또는 블록 인용의 시작. 목록 항목의 내어쓰기 줄은 예외
+        if !inListItem, cur.indent - prev.indent >= 0.5 { return true }
+        // 블록 인용이 끝남
+        if group.allSatisfy({ $0.indent >= 1.5 }), cur.indent < 1.2 { return true }
+        // 짧게 끝나며 문장이 끝난 줄 다음은 새 문단 (가운데 정렬 블록은 줄마다 짧으므로 예외)
+        if prev.isShort, !prev.centered, Self.endsSentence(prev.text) { return true }
+        return false
+    }
+
+    private func bodyBlock(_ group: [LineInfo], metrics: Metrics) -> PageBlock {
+        let first = group[0]
+        let alignment: BlockAlignment = group.allSatisfy(\.centered) ? .center
+            : (group.allSatisfy(\.rightAligned) ? .end : .start)
+
+        var kind: PageBlockKind = .paragraph
+        if group.allSatisfy(\.isScene) {
+            kind = .scene
+        } else if first.sizeClass != .normal, Self.hasFootnoteMarker(first.text), first.line.box.y > 0.55 {
+            kind = .footnote
+        } else if first.hasListMarker {
+            kind = .listItem
+        } else if group.count >= 2, alignment == .start, group.allSatisfy({ $0.indent >= 1.5 }) {
+            kind = .blockquote
+        }
+
+        // 줄 잇기: 짧게 끊었고 문장이 끝나지 않은 줄은 줄바꿈 유지, 가운데·오른쪽 정렬은 줄마다 유지
+        var text = first.text
+        for (prev, cur) in zip(group, group.dropFirst()) {
+            if alignment != .start || (prev.rightGap > 0.2 && !Self.endsSentence(prev.text)) {
+                text += "\n" + cur.text
+            } else {
+                text = Self.join(text, cur.text)
+            }
+        }
+
+        let baseIndent = group.count > 1 ? group.dropFirst().map(\.indent).min()! : (kind == .blockquote ? 1.5 : 0)
+        let indented = alignment == .start && kind != .scene && first.indent - baseIndent >= 0.7
+
+        var style = BlockStyle(
+            indented: indented,
+            spaceBefore: (first.gapBefore ?? 0) > metrics.blankLineGap,
+            alignment: alignment,
+            size: Self.sizeClass(of: group),
+            color: Self.dominantColor(group)
+        )
+        if kind == .scene { style.alignment = .center }
+        return PageBlock(kind: kind, text: text, style: style)
+    }
+
+    private func epigraphBlock(_ group: [LineInfo], metrics: Metrics) -> PageBlock {
+        // 줄바꿈 유지, 줄 사이가 넓으면 연 구분
+        let quoteHeight = Metrics.median(group.map(\.line.box.height)) ?? metrics.lineHeight
+        var text = group[0].text
+        for cur in group.dropFirst() {
+            let stanzaBreak = (cur.gapBefore ?? 0) > metrics.lineGap + 0.6 * quoteHeight
+            text += (stanzaBreak ? "\n\n" : "\n") + cur.text
+        }
+        let style = BlockStyle(
+            indented: false,
+            spaceBefore: (group[0].gapBefore ?? 0) > metrics.blankLineGap,
+            alignment: group.allSatisfy(\.centered) ? .center : .start,
+            size: .normal,
+            color: Self.dominantColor(group)
+        )
+        return PageBlock(kind: .epigraph, text: text, style: style)
+    }
+
+    private func appendHeading(_ group: [LineInfo], to blocks: inout [PageBlock], metrics: Metrics) {
+        var text = group.map(\.text).joined(separator: " ")
+        // "1장" 같은 작은 장 번호가 쪽 맨 앞에 따로 있으면 제목에 합친다
+        if blocks.count == 1, blocks[0].kind == .paragraph, blocks[0].text.count <= 12,
+           !blocks[0].text.contains("\n"), !Self.endsSentence(blocks[0].text) {
+            text = blocks[0].text + " " + text
+            blocks.removeAll()
+        }
+        var block = PageBlock(kind: .heading, text: text, style: BlockStyle(
+            indented: false,
+            spaceBefore: false,
+            alignment: group.allSatisfy(\.centered) ? .center : .start,
+            size: .normal,
+            color: Self.dominantColor(group)
+        ))
+        block.measure = group.map(\.line.box.height).max() ?? metrics.lineHeight
+        blocks.append(block)
+    }
+
+    static func sizeClass(of group: [LineInfo]) -> SizeClass {
+        let size = Metrics.median(group.map(\.size)) ?? 1
+        return size <= 0.75 ? .smaller : (size <= 0.88 ? .small : .normal)
+    }
+
+    /// 줄 절반 이상이 비슷한 강조색이면 그 색.
+    static func dominantColor(_ group: [LineInfo]) -> RGBColor? {
+        let colors = group.compactMap(\.line.color)
+        guard let first = colors.first, colors.count * 2 >= group.count else { return nil }
+        let similar = colors.filter { $0.distance(to: first) < 60 }
+        return similar.count * 2 >= group.count ? first : nil
     }
 
     private func imageSuggestion(content: [AnalyzedLine], charCount: Int, confidence: Double) -> String? {
@@ -321,6 +511,19 @@ public struct TextReconstructor: Sendable {
         return nil
     }
 
+    // MARK: 제목 단계
+
+    /// 책 전체에서 가장 큰 제목 크기의 88% 이상은 장(2), 그보다 작으면 절(3).
+    private func assignHeadingLevels(_ pages: inout [PageAnalysis]) {
+        let heights = pages.flatMap { $0.blocks.filter { $0.kind == .heading }.map(\.measure) }
+        guard let maxHeight = heights.max(), maxHeight > 0 else { return }
+        for p in pages.indices {
+            for b in pages[p].blocks.indices where pages[p].blocks[b].kind == .heading {
+                pages[p].blocks[b].headingLevel = pages[p].blocks[b].measure >= 0.88 * maxHeight ? 2 : 3
+            }
+        }
+    }
+
     // MARK: 쪽 경계
 
     private func linkAcrossPages(_ pages: inout [PageAnalysis]) {
@@ -329,8 +532,8 @@ public struct TextReconstructor: Sendable {
             let prev = pages[i - 1]
             guard pages[i].index == prev.index + 1,
                   let first = pages[i].blocks.first, first.kind == .paragraph,
-                  !pages[i].firstParagraphIndented,
-                  let last = prev.blocks.last, last.kind == .paragraph,
+                  !first.style.indented, first.style.alignment == .start,
+                  let last = prev.blocks.last, last.kind == .paragraph, last.style.alignment == .start,
                   !Self.endsSentence(last.text) else { continue }
             pages[i].blocks[0].continuesFromPrevious = true
             pages[i - 1].blocks[prev.blocks.count - 1].continuesToNext = true
@@ -343,7 +546,7 @@ public struct TextReconstructor: Sendable {
 
     /// 문장이 끝났는지 (종결 부호로 끝나는지).
     public static func endsSentence(_ text: String) -> Bool {
-        guard let last = text.trimmingCharacters(in: .whitespaces).last else { return true }
+        guard let last = text.trimmingCharacters(in: .whitespacesAndNewlines).last else { return true }
         return sentenceEnders.contains(last)
     }
 

@@ -76,7 +76,8 @@ final class TextReconstructorTests: XCTestCase {
             L("끝났다.", y: 0.38, w: 0.2)
         ])
         let blocks = TextReconstructor().analyze([p])[0].blocks
-        XCTAssertEqual(blocks.first, PageBlock(kind: .heading, text: "1장 출항 준비"))
+        XCTAssertEqual(blocks.first?.kind, .heading)
+        XCTAssertEqual(blocks.first?.text, "1장 출항 준비")
         XCTAssertEqual(blocks.count, 2)
         XCTAssertEqual(blocks[1].kind, .paragraph)
     }

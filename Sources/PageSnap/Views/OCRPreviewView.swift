@@ -198,7 +198,7 @@ struct OCRPreviewView: View {
     }
 }
 
-/// 한 쪽의 재구성 결과: 지운 줄은 취소선, 제목·이어 붙임은 태그로 표시한다.
+/// 한 쪽의 재구성 결과: 지운 줄은 취소선, 감지한 편집 효과(인용문·정렬·빈 줄·각주 등)는 태그와 모양으로 보여 준다.
 private struct PageTextView: View {
     let page: PageAnalysis
 
@@ -211,22 +211,7 @@ private struct PageTextView: View {
                 removed(line)
             }
             ForEach(Array(page.blocks.enumerated()), id: \.offset) { _, block in
-                switch block.kind {
-                case .heading:
-                    HStack(spacing: 6) {
-                        Text(block.text).font(.title3.weight(.semibold))
-                        marker("제목 → 목차")
-                    }
-                case .paragraph:
-                    VStack(alignment: .leading, spacing: 3) {
-                        if block.continuesFromPrevious { marker("↩ 앞 쪽에서 이어짐") }
-                        Text(block.text)
-                            .font(.system(size: 14, design: .serif))
-                            .lineSpacing(5)
-                            .textSelection(.enabled)
-                        if block.continuesToNext { marker("↪ 다음 쪽과 이어 붙임") }
-                    }
-                }
+                BlockPreview(block: block)
             }
             ForEach(Array(removedBottom.enumerated()), id: \.offset) { _, line in
                 removed(line)
@@ -242,6 +227,131 @@ private struct PageTextView: View {
             .font(.caption)
             .strikethrough()
             .foregroundStyle(.tertiary)
+    }
+}
+
+/// 블록 하나: 태그 줄 + 원문 편집을 흉내 낸 본문.
+private struct BlockPreview: View {
+    let block: PageBlock
+
+    var body: some View {
+        VStack(alignment: horizontal, spacing: 3) {
+            if !tags.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(tags, id: \.self) { marker($0) }
+                    if let color = block.style.color {
+                        Circle().fill(swatch(color)).frame(width: 9, height: 9)
+                    }
+                }
+            }
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: frameAlignment)
+        .padding(.top, block.style.spaceBefore ? 14 : 0)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch block.kind {
+        case .heading:
+            text(block.text, font: .system(size: block.headingLevel >= 3 ? 16 : 19, weight: .semibold))
+        case .epigraph, .blockquote:
+            HStack(alignment: .top, spacing: 10) {
+                Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 3)
+                text(block.text, font: .system(size: 14, design: .serif))
+            }
+            .padding(.leading, 14)
+        case .scene:
+            text(block.text, font: .system(size: 14))
+        case .footnote:
+            VStack(alignment: .leading, spacing: 4) {
+                Divider().frame(width: 80)
+                text(block.text, font: .system(size: 11.5, design: .serif))
+            }
+        case .listItem, .paragraph:
+            text((block.style.indented ? "\u{3000}" : "") + block.text, font: .system(size: bodySize, design: .serif))
+        }
+    }
+
+    private func text(_ string: String, font: Font) -> some View {
+        Text(string)
+            .font(font)
+            .lineSpacing(5)
+            .multilineTextAlignment(textAlignment)
+            .foregroundStyle(block.style.color.map(swatch) ?? Color.primary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var bodySize: CGFloat {
+        switch block.style.size {
+        case .normal: return 14
+        case .small: return 12.5
+        case .smaller: return 11
+        }
+    }
+
+    private var tags: [String] {
+        var t: [String] = []
+        switch block.kind {
+        case .heading: t.append(block.headingLevel >= 3 ? "절 제목 → 목차" : "장 제목 → 목차")
+        case .epigraph: t.append("인용문")
+        case .blockquote: t.append("블록 인용")
+        case .scene: t.append("장면 전환")
+        case .footnote: t.append("각주")
+        case .listItem: t.append("목록")
+        case .paragraph: break
+        }
+        if block.continuesFromPrevious { t.append("↩ 앞 쪽에서 이어짐") }
+        if block.style.spaceBefore { t.append("빈 줄") }
+        if block.kind == .paragraph, !block.style.indented, block.style.alignment == .start { t.append("들여쓰기 없음") }
+        if block.kind != .scene {
+            switch block.style.alignment {
+            case .center: t.append("가운데")
+            case .end: t.append("오른쪽")
+            case .start: break
+            }
+        }
+        switch block.style.size {
+        case .small: t.append("작은 글씨")
+        case .smaller: t.append("더 작은 글씨")
+        case .normal: break
+        }
+        if block.text.contains("\n"), block.kind != .epigraph { t.append("줄바꿈 유지") }
+        if block.continuesToNext { t.append("↪ 다음 쪽과 이어 붙임") }
+        return t
+    }
+
+    private var horizontal: HorizontalAlignment {
+        switch effectiveAlignment {
+        case .center: return .center
+        case .end: return .trailing
+        case .start: return .leading
+        }
+    }
+
+    private var frameAlignment: Alignment {
+        switch effectiveAlignment {
+        case .center: return .center
+        case .end: return .trailing
+        case .start: return .leading
+        }
+    }
+
+    private var textAlignment: TextAlignment {
+        switch effectiveAlignment {
+        case .center: return .center
+        case .end: return .trailing
+        case .start: return .leading
+        }
+    }
+
+    private var effectiveAlignment: BlockAlignment {
+        block.kind == .scene ? .center : block.style.alignment
+    }
+
+    private func swatch(_ c: RGBColor) -> Color {
+        Color(red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255)
     }
 
     private func marker(_ text: String) -> some View {

@@ -25,11 +25,14 @@ public struct OCRLine: Codable, Hashable, Sendable {
     public var box: NormalizedRect
     /// 0~1
     public var confidence: Double
+    /// 글자색이 뚜렷한 색일 때만 (검정·회색이면 nil)
+    public var color: RGBColor?
 
-    public init(text: String, box: NormalizedRect, confidence: Double) {
+    public init(text: String, box: NormalizedRect, confidence: Double, color: RGBColor? = nil) {
         self.text = text
         self.box = box
         self.confidence = confidence
+        self.color = color
     }
 }
 

@@ -25,10 +25,34 @@ enum TextRecognizer {
             return OCRLine(
                 text: fixHanja(candidate: candidate, image: image),
                 box: NormalizedRect(x: Double(b.minX), y: Double(1 - b.maxY), width: Double(b.width), height: Double(b.height)),
-                confidence: Double(candidate.confidence)
+                confidence: Double(candidate.confidence),
+                color: inkColor(image, normalized: b)
             )
         }
         return OCRPage(index: index, lines: lines, pixelWidth: image.width, pixelHeight: image.height)
+    }
+
+    // MARK: - 글자색
+
+    /// 줄 영역의 글자 픽셀 평균색. 검정·회색 글자면 nil (강조색만 EPUB에 옮긴다).
+    static func inkColor(_ image: CGImage, normalized b: CGRect) -> RGBColor? {
+        let W = CGFloat(image.width), H = CGFloat(image.height)
+        let rect = CGRect(x: b.minX * W, y: (1 - b.maxY) * H, width: b.width * W, height: b.height * H)
+            .intersection(CGRect(x: 0, y: 0, width: W, height: H)).integral
+        guard rect.width >= 4, rect.height >= 4, let crop = image.cropping(to: rect) else { return nil }
+        let k = min(1, 240 / rect.width)
+        let w = max(1, Int(rect.width * k)), h = max(1, Int(rect.height * k))
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        return InkColor.estimate(rgba: pixels, width: w, height: h)
     }
 
     // MARK: - 한자 보정

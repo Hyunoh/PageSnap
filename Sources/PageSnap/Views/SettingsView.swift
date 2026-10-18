@@ -163,7 +163,7 @@ private struct RegionRow: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 if model.selectedRegion != nil {
-                    Text("지정한 영역은 화면에 회색 테두리로 표시됩니다 (캡처에는 찍히지 않음).")
+                    Text("지정한 영역은 PageSnap 창이 앞에 있을 때 화면에 회색 테두리로 표시됩니다 (캡처에는 찍히지 않음).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

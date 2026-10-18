@@ -3,8 +3,25 @@ import Foundation
 public enum BookBlockKind: String, Sendable, Equatable {
     case heading
     case paragraph
+    case epigraph
+    case blockquote
+    case scene
+    case footnote
+    case listItem
     /// 쪽 전체를 이미지로 넣는다.
     case image
+
+    init(_ kind: PageBlockKind) {
+        switch kind {
+        case .heading: self = .heading
+        case .paragraph: self = .paragraph
+        case .epigraph: self = .epigraph
+        case .blockquote: self = .blockquote
+        case .scene: self = .scene
+        case .footnote: self = .footnote
+        case .listItem: self = .listItem
+        }
+    }
 }
 
 public struct BookBlock: Sendable, Equatable {
@@ -12,11 +29,16 @@ public struct BookBlock: Sendable, Equatable {
     public var text: String
     /// 이 블록이 시작된 캡처 번호
     public var page: Int
+    public var style: BlockStyle
+    /// 제목 단계: 2 = 장, 3 = 절
+    public var headingLevel: Int
 
-    public init(kind: BookBlockKind, text: String, page: Int) {
+    public init(kind: BookBlockKind, text: String, page: Int, style: BlockStyle = .plain, headingLevel: Int = 2) {
         self.kind = kind
         self.text = text
         self.page = page
+        self.style = style
+        self.headingLevel = headingLevel
     }
 }
 
@@ -47,16 +69,13 @@ public struct BookDocument: Sendable, Equatable {
                 continue
             }
             for block in page.blocks {
-                switch block.kind {
-                case .heading:
-                    blocks.append(BookBlock(kind: .heading, text: block.text, page: page.index))
-                case .paragraph:
-                    if block.continuesFromPrevious, let last = blocks.last, last.kind == .paragraph {
-                        blocks[blocks.count - 1].text = TextReconstructor.join(last.text, block.text)
-                    } else {
-                        blocks.append(BookBlock(kind: .paragraph, text: block.text, page: page.index))
-                    }
+                // 쪽 경계에서 끊긴 문단은 앞 문단에 이어 붙이고, 앞 문단의 편집 효과를 유지한다
+                if block.kind == .paragraph, block.continuesFromPrevious, let last = blocks.last, last.kind == .paragraph {
+                    blocks[blocks.count - 1].text = TextReconstructor.join(last.text, block.text)
+                    continue
                 }
+                blocks.append(BookBlock(kind: BookBlockKind(block.kind), text: block.text, page: page.index,
+                                        style: block.style, headingLevel: block.headingLevel))
             }
         }
         return BookDocument(title: title, author: author, blocks: blocks)
@@ -65,15 +84,16 @@ public struct BookDocument: Sendable, Equatable {
     public var headingCount: Int { blocks.filter { $0.kind == .heading }.count }
     public var paragraphCount: Int { blocks.filter { $0.kind == .paragraph }.count }
 
-    /// 제목마다 장을 나눈다. 제목이 없으면 `pagesPerChunk`쪽 단위로 나눈다.
+    /// 장 제목(2단계)마다 장을 나눈다. 절 제목(3단계)은 장 안에 남는다.
+    /// 제목이 없으면 `pagesPerChunk`쪽 단위로 나눈다.
     public func chapters(pagesPerChunk: Int = 30) -> [BookChapter] {
         guard !blocks.isEmpty else { return [] }
         var chapters: [BookChapter] = []
 
-        if headingCount > 0 {
+        if blocks.contains(where: { $0.kind == .heading && $0.headingLevel <= 2 }) {
             var current = BookChapter(title: "앞부분", blocks: [])
             for block in blocks {
-                if block.kind == .heading {
+                if block.kind == .heading, block.headingLevel <= 2 {
                     if !current.blocks.isEmpty { chapters.append(current) }
                     current = BookChapter(title: block.text, blocks: [block])
                 } else {
