@@ -6,10 +6,13 @@
 # 서명 인증서는 다음 순서로 고른다. 같은 인증서로 계속 서명하므로 다시 빌드해도
 # macOS가 화면 기록·손쉬운 사용 권한을 그대로 인식한다.
 #   1. 환경변수 CODESIGN_IDENTITY (직접 지정)
-#   2. 키체인의 "Apple Development" 인증서 (Xcode에 Apple ID로 로그인한 경우)
-#   3. 키체인의 "PageSnap Local Signing" 인증서 — 없으면 처음 한 번 자동으로 만든다
+#   2. 키체인의 "PageSnap Local Signing" 인증서 — 없으면 처음 한 번 자동으로 만든다
 #      (scripts/create_signing_cert.sh). 만들지 않으려면 PAGESNAP_NO_CERT=1
-#   4. 모두 실패하면 ad-hoc 서명 (재빌드마다 권한을 다시 허용해야 함)
+#   3. 실패하면 ad-hoc 서명 (재빌드마다 권한을 다시 허용해야 함)
+#
+# "Apple Development" 인증서는 자동으로 쓰지 않는다. 키체인에 폐기·만료된 개발 인증서가
+# 남아 있으면 macOS가 그 서명을 악성 코드로 판단해 앱을 휴지통으로 옮기기 때문이다.
+# 쓰려면 CODESIGN_IDENTITY로 직접 지정한다.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,10 +33,6 @@ pick_identity() {
     IDENTITY="$CODESIGN_IDENTITY"; IDENTITY_NAME="$CODESIGN_IDENTITY"; return
   fi
   local hash
-  hash="$(find_identity "Apple Development" -v)"
-  if [[ -n "$hash" ]]; then
-    IDENTITY="$hash"; IDENTITY_NAME="Apple Development 인증서"; return
-  fi
   # 직접 만든 인증서는 '신뢰되지 않음'으로 표시되지만 서명에는 쓸 수 있으므로 -v 없이 찾는다.
   hash="$(find_identity "$LOCAL_CERT" "")"
   if [[ -z "$hash" && -z "${PAGESNAP_NO_CERT:-}" ]]; then
