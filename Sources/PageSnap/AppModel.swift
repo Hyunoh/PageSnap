@@ -177,17 +177,31 @@ final class AppModel {
     }
 
     func beginRegionSelection() {
-        guard let display = selectedDisplay, let screen = DisplayService.screen(for: display.displayID) else {
-            showToast("선택한 디스플레이를 찾을 수 없습니다.", .warning)
+        let screens = displays.compactMap { DisplayService.screen(for: $0.displayID) }
+        guard !screens.isEmpty else {
+            showToast("디스플레이를 찾을 수 없습니다.", .warning)
             return
         }
         hideMainWindow()
         isSelectingRegion = true
-        regionSelector.begin(on: screen, scale: display.scale, initial: selectedRegion) { [weak self] region in
+        // 모든 디스플레이에 오버레이를 띄우고, 지금 선택된 디스플레이에 지난번 박스를 놓는다
+        let current = selectedDisplay
+        let currentScreen = current.flatMap { DisplayService.screen(for: $0.displayID) }
+        let initial = current.flatMap { display in
+            currentScreen.flatMap { screen in
+                CaptureRegion.initialSelection(current: selectedRegion, last: settings.lastRegions,
+                                               displayUUID: display.uuid, displaySize: screen.frame.size)
+            }
+        }
+        regionSelector.begin(screens: screens, initialScreen: currentScreen, initial: initial) { [weak self] result in
             guard let self else { return }
             self.isSelectingRegion = false
-            if let region {
-                self.settings.regions[display.uuid] = region
+            // 박스를 다른 디스플레이로 옮겼으면 그 디스플레이를 캡처 대상으로 바꾼다
+            if let result, let id = DisplayService.displayID(of: result.screen),
+               let display = self.displays.first(where: { $0.displayID == id }) {
+                self.settings.displayUUID = display.uuid
+                self.settings.regions[display.uuid] = result.region
+                self.settings.lastRegions[display.uuid] = result.region
             }
             self.showMainWindow()
             self.refreshPreview()

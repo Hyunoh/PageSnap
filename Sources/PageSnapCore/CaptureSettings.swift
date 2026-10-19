@@ -82,6 +82,20 @@ public struct CaptureRegion: Codable, Hashable, Sendable {
     }
 
     public var isValid: Bool { width >= 20 && height >= 20 }
+
+    /// 영역 지정을 다시 열 때 띄울 영역: 현재 영역 → 이 디스플레이의 마지막 영역 → 다른 디스플레이의 마지막 영역.
+    /// 디스플레이 크기를 벗어나면 안쪽으로 옮기거나 줄인다.
+    public static func initialSelection(current: CaptureRegion?, last: [String: CaptureRegion], displayUUID: String,
+                                        displaySize: CGSize) -> CaptureRegion? {
+        let candidate = [current, last[displayUUID]].compactMap { $0 }.first { $0.isValid }
+            ?? last.sorted { $0.key < $1.key }.map(\.value).first { $0.isValid }
+        guard var r = candidate, displaySize.width >= 20, displaySize.height >= 20 else { return nil }
+        r.width = min(r.width, Double(displaySize.width))
+        r.height = min(r.height, Double(displaySize.height))
+        r.x = min(max(r.x, 0), Double(displaySize.width) - r.width)
+        r.y = min(max(r.y, 0), Double(displaySize.height) - r.height)
+        return r
+    }
 }
 
 public enum PDFQuality: String, Codable, CaseIterable, Sendable {
@@ -112,6 +126,8 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     public var displayUUID: String?
     /// 디스플레이 UUID → 캡처 영역. 없으면 전체화면.
     public var regions: [String: CaptureRegion] = [:]
+    /// 디스플레이 UUID → 마지막으로 지정한 영역. [전체화면]으로 되돌려도 남아서 다음 영역 지정 때 다시 띄운다.
+    public var lastRegions: [String: CaptureRegion] = [:]
     public var nextKey: KeyCombo = .rightArrow
     public var stopHotKey: KeyCombo = .defaultStopHotKey
     public var countdownSeconds: Int = 5
@@ -162,7 +178,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
 
     // 이후 버전에서 필드가 추가되어도 기존 저장값을 읽을 수 있도록 누락된 키는 기본값을 쓴다.
     private enum CodingKeys: String, CodingKey {
-        case displayUUID, regions, nextKey, stopHotKey, countdownSeconds, resumeCountdownSeconds
+        case displayUUID, regions, lastRegions, nextKey, stopHotKey, countdownSeconds, resumeCountdownSeconds
         case minWait, maxWait, sampleInterval, requiredStableSamples, endRetryCount, retryDelay
         case maxPages, quality, outputFolderPath, comparator, bookKind, kindleProfileID
     }
@@ -172,6 +188,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         let d = CaptureSettings()
         displayUUID = try c.decodeIfPresent(String.self, forKey: .displayUUID)
         regions = try c.decodeIfPresent([String: CaptureRegion].self, forKey: .regions) ?? d.regions
+        lastRegions = try c.decodeIfPresent([String: CaptureRegion].self, forKey: .lastRegions) ?? regions
         nextKey = try c.decodeIfPresent(KeyCombo.self, forKey: .nextKey) ?? d.nextKey
         stopHotKey = try c.decodeIfPresent(KeyCombo.self, forKey: .stopHotKey) ?? d.stopHotKey
         countdownSeconds = try c.decodeIfPresent(Int.self, forKey: .countdownSeconds) ?? d.countdownSeconds

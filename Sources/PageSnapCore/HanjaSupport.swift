@@ -89,11 +89,15 @@ public enum HanjaSupport {
         return result.isEmpty ? nil : (result, enclosed)
     }
 
-    /// 원문의 구간들을 바꿔 새 문자열을 만든다. 겹치는 구간은 앞의 것만 적용한다.
+    /// 원문의 구간들을 바꿔 새 문자열을 만든다. 빈 구간은 그 위치에 끼워 넣는다. 겹치는 구간은 앞의 것만 적용한다.
     public static func apply(_ replacements: [(range: Range<String.Index>, text: String)], to text: String) -> String {
         var result = ""
         var cursor = text.startIndex
-        for item in replacements.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+        // 같은 위치면 끼워 넣기(빈 구간)를 먼저
+        let ordered = replacements.sorted {
+            $0.range.lowerBound != $1.range.lowerBound ? $0.range.lowerBound < $1.range.lowerBound : $0.range.isEmpty && !$1.range.isEmpty
+        }
+        for item in ordered {
             guard item.range.lowerBound >= cursor else { continue }
             result += text[cursor..<item.range.lowerBound]
             result += item.text

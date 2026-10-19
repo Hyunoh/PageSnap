@@ -132,3 +132,31 @@ final class FileNamingTests: XCTestCase {
         XCTAssertEqual(FileNaming.uniqueName(base: "새 책", ext: "pdf") { existing.contains($0) }, "새 책.pdf")
     }
 }
+
+final class RegionMemoryTests: XCTestCase {
+    func testInitialSelectionPrefersCurrentThenLast() {
+        let size = CGSize(width: 1512, height: 982)
+        let a = CaptureRegion(x: 100, y: 80, width: 600, height: 800)
+        let b = CaptureRegion(x: 50, y: 40, width: 500, height: 700)
+        XCTAssertEqual(CaptureRegion.initialSelection(current: a, last: ["d1": b], displayUUID: "d1", displaySize: size), a)
+        // [전체화면]으로 되돌려 현재 영역이 없어도 마지막 영역을 띄운다
+        XCTAssertEqual(CaptureRegion.initialSelection(current: nil, last: ["d1": b], displayUUID: "d1", displaySize: size), b)
+        XCTAssertNil(CaptureRegion.initialSelection(current: nil, last: [:], displayUUID: "d1", displaySize: size))
+    }
+
+    func testInitialSelectionFitsSmallerDisplay() {
+        let big = CaptureRegion(x: 1800, y: 900, width: 1200, height: 1400)
+        let r = CaptureRegion.initialSelection(current: nil, last: ["other": big], displayUUID: "d1",
+                                               displaySize: CGSize(width: 1440, height: 900))
+        XCTAssertEqual(r, CaptureRegion(x: 240, y: 0, width: 1200, height: 900))
+    }
+
+    func testLastRegionsDecodedFromOlderSettings() throws {
+        var old = CaptureSettings()
+        old.regions = ["d1": CaptureRegion(x: 1, y: 2, width: 300, height: 400)]
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
+        json["lastRegions"] = nil
+        let decoded = try JSONDecoder().decode(CaptureSettings.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(decoded.lastRegions, old.regions)
+    }
+}

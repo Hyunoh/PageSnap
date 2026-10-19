@@ -20,10 +20,13 @@ enum TextRecognizer {
         try handler.perform([request])
 
         let lines: [OCRLine] = (request.results ?? []).compactMap { observation in
-            guard let candidate = observation.topCandidates(1).first else { return nil }
+            let candidates = observation.topCandidates(10)
+            guard let candidate = candidates.first else { return nil }
             let b = observation.boundingBox  // 정규화, 좌하단 원점
+            let fixes = hanjaReplacements(candidate: candidate, image: image)
+                + missingGlyphInsertions(candidate: candidate, alternatives: Array(candidates.dropFirst()), image: image)
             return OCRLine(
-                text: fixHanja(candidate: candidate, image: image),
+                text: HanjaSupport.apply(fixes, to: candidate.string),
                 box: NormalizedRect(x: Double(b.minX), y: Double(1 - b.maxY), width: Double(b.width), height: Double(b.height)),
                 confidence: Double(candidate.confidence),
                 color: inkColor(image, normalized: b)
@@ -59,10 +62,10 @@ enum TextRecognizer {
 
     /// 한국어 모델은 한자를 읽지 못한다. 괄호 안의 짧은 구간(한자 병기 위치)을 잘라 한자 모델로 다시 읽고,
     /// 결과가 대부분 한자이면 바꿔 넣는다.
-    static func fixHanja(candidate: VNRecognizedText, image: CGImage) -> String {
+    static func hanjaReplacements(candidate: VNRecognizedText, image: CGImage) -> [(range: Range<String.Index>, text: String)] {
         let text = candidate.string
         let ranges = HanjaSupport.parentheticalRanges(in: text)
-        guard !ranges.isEmpty else { return text }
+        guard !ranges.isEmpty else { return [] }
 
         var replacements: [(range: Range<String.Index>, text: String)] = []
         for range in ranges {
@@ -71,7 +74,52 @@ enum TextRecognizer {
                   HanjaSupport.shouldReplace(original: String(text[range]), candidate: reread) else { continue }
             replacements.append((range: range, text: reread))
         }
-        return HanjaSupport.apply(replacements, to: text)
+        return replacements
+    }
+
+    // MARK: - 빠진 글자 복구
+
+    /// 한국어 모델이 드문 글자("뤼순"의 "뤼" 등)를 건너뛰면 옆 글자 상자가 두 글자 폭이 된다.
+    /// 그런 글자를 찾아 다른 인식 후보 → 그 자리를 다시 읽은 결과 순으로 빠진 글자를 찾아 끼워 넣는다.
+    static func missingGlyphInsertions(candidate: VNRecognizedText, alternatives: [VNRecognizedText],
+                                       image: CGImage) -> [(range: Range<String.Index>, text: String)] {
+        let text = candidate.string
+        var glyphs: [(offset: Int, char: Character, previous: Character?, width: Double)] = []
+        for (offset, index) in zip(0..., text.indices) where MissingGlyph.isHangulSyllable(text[index]) {
+            if let box = (try? candidate.boundingBox(for: index..<text.index(after: index)))?.boundingBox {
+                let previous = index > text.startIndex ? text[text.index(before: index)] : nil
+                glyphs.append((offset, text[index], previous, Double(box.width)))
+            }
+        }
+        var insertions: [(range: Range<String.Index>, text: String)] = []
+        for offset in MissingGlyph.wideGlyphOffsets(glyphs) {
+            let index = text.index(text.startIndex, offsetBy: offset)
+            if let x = alternatives.lazy.compactMap({ MissingGlyph.recover(alternative: $0.string, top: text, offset: offset) }).first {
+                insertions.append((range: index..<index, text: x))
+                continue
+            }
+            let next = text.index(after: index)
+            guard let box = (try? candidate.boundingBox(for: index..<next))?.boundingBox,
+                  let crop = cropForRecognition(image, normalized: box, padX: 0.3),
+                  let reread = recognizeKorean(crop),
+                  let found = MissingGlyph.recover(reread: reread, char: text[index],
+                                                   previous: index > text.startIndex ? text[text.index(before: index)] : nil,
+                                                   next: next < text.endIndex ? text[next] : nil) else { continue }
+            let at = found.side == .before ? index : next
+            insertions.append((range: at..<at, text: found.text))
+        }
+        return insertions
+    }
+
+    private static func recognizeKorean(_ image: CGImage) -> String? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["ko-KR"]
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        do { try handler.perform([request]) } catch { return nil }
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return text.isEmpty ? nil : text
     }
 
     /// 깨진 글자의 위치는 부정확하므로 좌우로 넉넉히 잘라 괄호까지 함께 읽고, 괄호 사이만 꺼낸다.
