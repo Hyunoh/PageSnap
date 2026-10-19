@@ -59,9 +59,10 @@ public struct BookDocument: Sendable, Equatable {
         self.blocks = blocks
     }
 
-    /// 쪽별 분석 결과를 이어 붙여 책을 만든다.
+    /// 쪽별 분석 결과를 이어 붙여 책을 만든다. 제목·저자와 한두 글자만 다르게 읽힌 곳은 바로잡는다.
     /// - Parameter imagePages: 이미지로 넣을 캡처 번호
     public static func assemble(title: String, author: String, pages: [PageAnalysis], imagePages: Set<Int>) -> BookDocument {
+        let references = TitleCorrection.references(title: title, author: author)
         var blocks: [BookBlock] = []
         for page in pages {
             if imagePages.contains(page.index) {
@@ -71,10 +72,11 @@ public struct BookDocument: Sendable, Equatable {
             for block in page.blocks {
                 // 쪽 경계에서 끊긴 문단은 앞 문단에 이어 붙이고, 앞 문단의 편집 효과를 유지한다
                 if block.kind == .paragraph, block.continuesFromPrevious, let last = blocks.last, last.kind == .paragraph {
-                    blocks[blocks.count - 1].text = TextReconstructor.join(last.text, block.text)
+                    blocks[blocks.count - 1].text = TextReconstructor.join(last.text, TitleCorrection.correct(block.text, references: references))
                     continue
                 }
-                blocks.append(BookBlock(kind: BookBlockKind(block.kind), text: block.text, page: page.index,
+                blocks.append(BookBlock(kind: BookBlockKind(block.kind), text: TitleCorrection.correct(block.text, references: references),
+                                        page: page.index,
                                         style: block.style, headingLevel: block.headingLevel))
             }
         }

@@ -131,7 +131,7 @@ struct OCRPreviewView: View {
                         .padding(20)
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(.secondary))
                     } else {
-                        PageTextView(page: page)
+                        PageTextView(page: page, references: TitleCorrection.references(title: review.title, author: review.author))
                     }
                 }
                 .padding(18)
@@ -201,6 +201,8 @@ struct OCRPreviewView: View {
 /// 한 쪽의 재구성 결과: 지운 줄은 취소선, 감지한 편집 효과(인용문·정렬·빈 줄·각주 등)는 태그와 모양으로 보여 준다.
 private struct PageTextView: View {
     let page: PageAnalysis
+    /// 제목·저자 (잘못 읽힌 글자를 바로잡아 EPUB과 같게 보여 준다)
+    var references: [String] = []
 
     private var removedTop: [AnalyzedLine] { page.lines.filter { $0.role.isRemoved && $0.box.midY < 0.5 } }
     private var removedBottom: [AnalyzedLine] { page.lines.filter { $0.role.isRemoved && $0.box.midY >= 0.5 } }
@@ -211,7 +213,8 @@ private struct PageTextView: View {
                 removed(line)
             }
             ForEach(Array(page.blocks.enumerated()), id: \.offset) { _, block in
-                BlockPreview(block: block)
+                let fixed = corrected(block)
+                BlockPreview(block: fixed, correctedFromTitle: fixed.text != block.text)
             }
             ForEach(Array(removedBottom.enumerated()), id: \.offset) { _, line in
                 removed(line)
@@ -220,6 +223,12 @@ private struct PageTextView: View {
                 Text("인식된 글자가 없습니다.").foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func corrected(_ block: PageBlock) -> PageBlock {
+        var b = block
+        b.text = TitleCorrection.correct(block.text, references: references)
+        return b
     }
 
     private func removed(_ line: AnalyzedLine) -> some View {
@@ -233,6 +242,7 @@ private struct PageTextView: View {
 /// 블록 하나: 태그 줄 + 원문 편집을 흉내 낸 본문.
 private struct BlockPreview: View {
     let block: PageBlock
+    var correctedFromTitle = false
 
     var body: some View {
         VStack(alignment: horizontal, spacing: 3) {
@@ -304,6 +314,7 @@ private struct BlockPreview: View {
         case .paragraph: break
         }
         if block.continuesFromPrevious { t.append("↩ 앞 쪽에서 이어짐") }
+        if correctedFromTitle { t.append("제목·저자로 고침") }
         if block.style.spaceBefore { t.append("빈 줄") }
         if block.kind == .paragraph, !block.style.indented, block.style.alignment == .start { t.append("들여쓰기 없음") }
         if block.kind != .scene {
