@@ -34,6 +34,10 @@ final class MissingGlyphTests: XCTestCase {
         XCTAssertNil(MissingGlyph.recover(reread: "까지", char: "까", previous: "때", next: "지"))
         XCTAssertNil(MissingGlyph.recover(reread: "4순(1", char: "순", previous: " ", next: "("))
         XCTAssertNil(MissingGlyph.recover(reread: "뤼순국", char: "순", previous: " ", next: "국"))
+        // 실제 13쪽 캡처: 옆 한자 旅의 일부가 "효"로 읽혀도 괄호 앞 덩어리 "뤼순"만 본다
+        XCTAssertEqual(MissingGlyph.recover(reread: "뤼순(※효", char: "순", previous: " ", next: "(")?.text, "뤼")
+        // 원래 글자가 두 덩어리에 나오면 어느 쪽인지 알 수 없어 거름
+        XCTAssertNil(MissingGlyph.recover(reread: "뤼순 순가", char: "순", previous: " ", next: "("))
     }
 
     func testRecoverFromAlternativeCandidate() {
@@ -50,5 +54,18 @@ final class MissingGlyphTests: XCTestCase {
         let close = text.firstIndex(of: ")")!
         let result = HanjaSupport.apply([(range: open..<close, text: "旅順"), (range: s..<s, text: "뤼")], to: text)
         XCTAssertEqual(result, "때까지 뤼순(旅順) 감옥")
+    }
+
+    /// 실제 14쪽 캡처: 줄 끝 "말이"를 "말0"으로 읽음
+    func testMisreadDigitInsideHangulWord() {
+        let text = "그래서 책을 읽지 않으면 가시 돋친 말0"
+        XCTAssertEqual(MissingGlyph.misreadOffsets(in: text), [Array(text).count - 1])
+        XCTAssertEqual(MissingGlyph.misreadOffsets(in: "2026년 7월 AI 시대, 삶(tte), 1909년 10월 26일"), [])
+        XCTAssertEqual(MissingGlyph.misreadOffsets(in: "말0 나온다"), [1])
+        XCTAssertNil(MissingGlyph.replacement(reread: "날이", previous: "말"))  // 앞 글자 조각을 잘못 읽은 1순위 → 다음 후보로
+        XCTAssertEqual(MissingGlyph.replacement(reread: "! 말이", previous: "말"), "이")
+        XCTAssertEqual(MissingGlyph.replacement(reread: "이", previous: "말"), "이")
+        XCTAssertNil(MissingGlyph.replacement(reread: "말", previous: "말"))
+        XCTAssertNil(MissingGlyph.replacement(reread: "0", previous: "말"))
     }
 }

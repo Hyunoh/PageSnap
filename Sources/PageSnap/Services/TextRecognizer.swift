@@ -11,7 +11,13 @@ enum TextRecognizer {
 
     static func recognize(url: URL, index: Int) throws -> OCRPage {
         try Task.checkCancellation()
-        let image = try ImageCodec.readImage(at: url)
+        let original = try ImageCodec.readImage(at: url)
+        // 캡처 영역이 글자에 딱 붙으면 경계에 닿은 줄 끝 글자를 잘못 읽는다("것과" → "것고", "말이" → "말0").
+        // 둘레에 배경색 여백을 붙여 인식하고, 좌표는 원본 기준으로 되돌린다.
+        let margin = max(24, Int((Double(original.width) * marginRatio).rounded()))
+        let padded = paddedForRecognition(original, margin: margin)
+        let image = padded ?? original
+        let m = Double(padded == nil ? 0 : margin)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -19,20 +25,63 @@ enum TextRecognizer {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try handler.perform([request])
 
+        let PW = Double(image.width), PH = Double(image.height)
+        let W = Double(original.width), H = Double(original.height)
         let lines: [OCRLine] = (request.results ?? []).compactMap { observation in
             let candidates = observation.topCandidates(10)
             guard let candidate = candidates.first else { return nil }
-            let b = observation.boundingBox  // 정규화, 좌하단 원점
+            let b = observation.boundingBox  // 여백 붙인 이미지 기준 정규화, 좌하단 원점
             let fixes = hanjaReplacements(candidate: candidate, image: image)
                 + missingGlyphInsertions(candidate: candidate, alternatives: Array(candidates.dropFirst()), image: image)
+                + misreadReplacements(candidate: candidate, image: image)
             return OCRLine(
                 text: HanjaSupport.apply(fixes, to: candidate.string),
-                box: NormalizedRect(x: Double(b.minX), y: Double(1 - b.maxY), width: Double(b.width), height: Double(b.height)),
+                box: NormalizedRect(x: (Double(b.minX) * PW - m) / W, y: ((1 - Double(b.maxY)) * PH - m) / H,
+                                    width: Double(b.width) * PW / W, height: Double(b.height) * PH / H),
                 confidence: Double(candidate.confidence),
                 color: inkColor(image, normalized: b)
             )
         }
-        return OCRPage(index: index, lines: lines, pixelWidth: image.width, pixelHeight: image.height)
+        return OCRPage(index: index, lines: lines, pixelWidth: original.width, pixelHeight: original.height)
+    }
+
+    /// 인식용 여백: 이미지 폭의 1.5% (본문 글자 하나보다 조금 큼). 실제 캡처로 20~120px을 비교해 가장 안정적인 값.
+    static let marginRatio = 0.015
+
+    /// 둘레에 여백을 붙인 이미지. 여백 색은 네 모서리 픽셀의 평균(배경색)이다.
+    /// (쪽 전체 1.5배 확대도 비교했으나 "뤼"는 읽혀도 한자·괄호가 더 깨져 쓰지 않는다)
+    static func paddedForRecognition(_ image: CGImage, margin: Int) -> CGImage? {
+        let w = image.width + margin * 2, h = image.height + margin * 2
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(backgroundColor(of: image))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(image, in: CGRect(x: margin, y: margin, width: image.width, height: image.height))
+        return ctx.makeImage()
+    }
+
+    private static func backgroundColor(of image: CGImage) -> CGColor {
+        let s = 4
+        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: image.width - s, y: 0),
+                       CGPoint(x: 0, y: image.height - s), CGPoint(x: image.width - s, y: image.height - s)]
+        var sum = (r: 0, g: 0, b: 0), n = 0
+        var pixel = [UInt8](repeating: 0, count: 4)
+        for c in corners {
+            guard let crop = image.cropping(to: CGRect(origin: c, size: CGSize(width: s, height: s))) else { continue }
+            let drawn = pixel.withUnsafeMutableBytes { buffer -> Bool in
+                guard let ctx = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                ctx.interpolationQuality = .medium
+                ctx.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return true
+            }
+            guard drawn else { continue }
+            sum.r += Int(pixel[0]); sum.g += Int(pixel[1]); sum.b += Int(pixel[2]); n += 1
+        }
+        guard n > 0 else { return CGColor(gray: 1, alpha: 1) }
+        return CGColor(srgbRed: CGFloat(sum.r / n) / 255, green: CGFloat(sum.g / n) / 255, blue: CGFloat(sum.b / n) / 255, alpha: 1)
     }
 
     // MARK: - 글자색
@@ -101,25 +150,51 @@ enum TextRecognizer {
             let next = text.index(after: index)
             guard let box = (try? candidate.boundingBox(for: index..<next))?.boundingBox,
                   let crop = cropForRecognition(image, normalized: box, padX: 0.3),
-                  let reread = recognizeKorean(crop),
-                  let found = MissingGlyph.recover(reread: reread, char: text[index],
-                                                   previous: index > text.startIndex ? text[text.index(before: index)] : nil,
-                                                   next: next < text.endIndex ? text[next] : nil) else { continue }
+                  let found = recognizeKoreanCandidates(crop).lazy.compactMap({
+                      MissingGlyph.recover(reread: $0, char: text[index],
+                                           previous: index > text.startIndex ? text[text.index(before: index)] : nil,
+                                           next: next < text.endIndex ? text[next] : nil)
+                  }).first else { continue }
             let at = found.side == .before ? index : next
             insertions.append((range: at..<at, text: found.text))
         }
         return insertions
     }
 
-    private static func recognizeKorean(_ image: CGImage) -> String? {
+    /// 한글 낱말 안에 홀로 끼어든 숫자·영문("말이" → "말0")을 그 자리만 한국어 모델로 다시 읽어 바꾼다.
+    static func misreadReplacements(candidate: VNRecognizedText, image: CGImage) -> [(range: Range<String.Index>, text: String)] {
+        let text = candidate.string
+        var result: [(range: Range<String.Index>, text: String)] = []
+        for offset in MissingGlyph.misreadOffsets(in: text) {
+            let index = text.index(text.startIndex, offsetBy: offset)
+            let range = index..<text.index(after: index)
+            guard let box = (try? candidate.boundingBox(for: range))?.boundingBox else { continue }
+            let previous = text[text.index(before: index)]
+            // 좁게 자르면 앞 글자가 반만 들어가 다른 글자로 읽힐 수 있어("힘이" → "일이"), 실패하면 넓게 다시 읽는다
+            let fixed = ([0.3, 1.0] as [CGFloat]).lazy
+                .compactMap { cropForRecognition(image, normalized: box, padX: $0) }
+                .compactMap { recognizeKoreanCandidates($0).lazy.compactMap { MissingGlyph.replacement(reread: $0, previous: previous) }.first }
+                .first
+            guard let fixed else { continue }
+            result.append((range: range, text: String(fixed)))
+        }
+        return result
+    }
+
+    /// 잘라 낸 조각 하나를 한국어 모델로 읽은 후보들 (1순위가 옆 글자 조각을 잘못 읽는 경우가 있어 몇 개를 본다)
+    private static func recognizeKoreanCandidates(_ image: CGImage, count: Int = 3) -> [String] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.recognitionLanguages = ["ko-KR"]
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        do { try handler.perform([request]) } catch { return nil }
-        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-        return text.isEmpty ? nil : text
+        do { try handler.perform([request]) } catch { return [] }
+        // 조각이 여러 덩어리로 읽히면("|", "힘이") 덩어리마다 같은 순위의 후보를 이어 붙인다
+        let observations = (request.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+            .map { $0.topCandidates(count).map(\.string) }.filter { !$0.isEmpty }
+        guard !observations.isEmpty else { return [] }
+        let ranks = observations.map(\.count).max() ?? 0
+        return (0..<ranks).map { rank in observations.map { $0[min(rank, $0.count - 1)] }.joined(separator: " ") }
     }
 
     /// 깨진 글자의 위치는 부정확하므로 좌우로 넉넉히 잘라 괄호까지 함께 읽고, 괄호 사이만 꺼낸다.

@@ -37,7 +37,8 @@ public enum MissingGlyph {
     }
 
     /// 넓은 글자 자리를 잘라 다시 읽은 결과에서 빠진 글자를 찾는다.
-    /// 다시 읽은 한글이 정확히 2자이고 그중 하나가 원래 글자일 때만 받아들인다.
+    /// 원래 글자가 들어 있는 연속된 한글 덩어리가 정확히 2자일 때만 받아들인다.
+    /// 괄호·기호 너머의 조각(옆 한자를 한글로 잘못 읽은 "뤼순(※효"의 "효" 등)은 보지 않는다.
     /// 옆 글자를 한 번 더 읽은 경우("까" 자리에서 "까지")는 거른다.
     /// - Parameters:
     ///   - reread: 잘라 낸 자리를 다시 읽은 글자
@@ -46,9 +47,9 @@ public enum MissingGlyph {
     ///   - next: 원문에서 바로 뒤 글자
     public static func recover(reread: String, char: Character, previous: Character?, next: Character?)
         -> (text: String, side: Side)? {
-        let syllables = reread.filter(isHangulSyllable)
-        guard syllables.count == 2 else { return nil }
-        let a = syllables[syllables.startIndex], b = syllables[syllables.index(after: syllables.startIndex)]
+        let runs = reread.split { !isHangulSyllable($0) }.filter { $0.contains(char) }
+        guard runs.count == 1, let run = runs.first, run.count == 2 else { return nil }
+        let a = run[run.startIndex], b = run[run.index(after: run.startIndex)]
         if b == char, a != char, a != previous { return (String(a), .before) }
         if a == char, b != char, b != next { return (String(b), .after) }
         return nil
@@ -73,6 +74,40 @@ public enum MissingGlyph {
             }
             search = alternative.index(after: found.lowerBound)
         }
+        return nil
+    }
+}
+
+/// 다른 문자로 잘못 읽힌 한글 글자. 한국어·영어를 함께 인식하면 "이"를 숫자 "0"으로 읽는 것처럼
+/// 한글 낱말 안에 숫자·영문 한 글자가 끼어든다 ("말이" → "말0"). 그 자리만 한국어 모델로 다시 읽어 바꾼다.
+extension MissingGlyph {
+    static func isASCIIAlphanumeric(_ c: Character) -> Bool {
+        c.isASCII && (c.isLetter || c.isNumber)
+    }
+
+    /// 한글 바로 뒤에 홀로 끼어든 숫자·영문 한 글자의 위치.
+    /// 숫자·영문이 이어진 경우("2026년", "AI", "7가지")는 진짜 숫자·영문이므로 보지 않는다.
+    public static func misreadOffsets(in text: String) -> [Int] {
+        let chars = Array(text)
+        return chars.indices.filter { i in
+            guard isASCIIAlphanumeric(chars[i]), i > 0, isHangulSyllable(chars[i - 1]) else { return false }
+            if i + 1 < chars.count, isASCIIAlphanumeric(chars[i + 1]) { return false }
+            return true
+        }
+    }
+
+    /// 그 자리를 한국어 모델로 다시 읽은 결과에서 바꿔 넣을 한글.
+    /// 앞 글자와 함께 읽혔으면("말이") 앞 글자 바로 뒤 글자, 한 글자만 읽혔으면("이") 그 글자.
+    /// - Parameters:
+    ///   - reread: 잘못 읽힌 글자 자리를 다시 읽은 글자
+    ///   - previous: 원문에서 바로 앞 한글
+    public static func replacement(reread: String, previous: Character) -> Character? {
+        let runs = reread.split { !isHangulSyllable($0) }
+        for run in runs {
+            let chars = Array(run)
+            if let i = chars.firstIndex(of: previous), i + 1 < chars.count { return chars[i + 1] }
+        }
+        if runs.count == 1, let run = runs.first, run.count == 1, run.first != previous { return run.first }
         return nil
     }
 }
