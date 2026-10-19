@@ -16,8 +16,28 @@ enum TextRecognizer {
         // 둘레에 배경색 여백을 붙여 인식하고, 좌표는 원본 기준으로 되돌린다.
         let margin = max(24, Int((Double(original.width) * marginRatio).rounded()))
         let padded = paddedForRecognition(original, margin: margin)
-        let image = padded ?? original
-        let m = Double(padded == nil ? 0 : margin)
+        var lines = try readLines(image: padded ?? original, margin: padded == nil ? 0 : margin, original: original)
+        // 원본 그대로 한 번 더 읽어, 두 판독이 다른 낱말만 문맥 없이 다시 읽어 고른다 ("루순" / "뤼순")
+        if arbitrationEnabled, let padded {
+            try Task.checkCancellation()
+            let second = try readLines(image: original, margin: 0, original: original)
+            lines = arbitrate(lines, with: second, image: padded)
+        }
+        return OCRPage(index: index, lines: lines.map(\.ocrLine), pixelWidth: original.width, pixelHeight: original.height)
+    }
+
+    /// 두 번 읽기 (진단용으로 환경변수 PAGESNAP_NO_ARBITRATION=1이면 끈다)
+    static var arbitrationEnabled: Bool { ProcessInfo.processInfo.environment["PAGESNAP_NO_ARBITRATION"] == nil }
+
+    /// 판독 한 줄: 보정까지 마친 글자, 원래 인식 후보(글자 위치 계산용), 읽은 이미지 기준 상자
+    struct ReadLine {
+        var ocrLine: OCRLine
+        let candidate: VNRecognizedText
+        /// `ocrLine.text`를 만들 때 원래 후보에 적용한 보정
+        let fixes: [(range: Range<String.Index>, text: String)]
+    }
+
+    static func readLines(image: CGImage, margin: Int, original: CGImage) throws -> [ReadLine] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -26,30 +46,96 @@ enum TextRecognizer {
         try handler.perform([request])
 
         let PW = Double(image.width), PH = Double(image.height)
-        let W = Double(original.width), H = Double(original.height)
-        let lines: [OCRLine] = (request.results ?? []).compactMap { observation in
+        let W = Double(original.width), H = Double(original.height), m = Double(margin)
+        return (request.results ?? []).compactMap { observation in
             let candidates = observation.topCandidates(10)
             guard let candidate = candidates.first else { return nil }
-            let b = observation.boundingBox  // 여백 붙인 이미지 기준 정규화, 좌하단 원점
+            let b = observation.boundingBox  // 읽은 이미지 기준 정규화, 좌하단 원점
             let fixes = hanjaReplacements(candidate: candidate, image: image)
                 + missingGlyphInsertions(candidate: candidate, alternatives: Array(candidates.dropFirst()), image: image)
                 + misreadReplacements(candidate: candidate, image: image)
-            return OCRLine(
+            let line = OCRLine(
                 text: HanjaSupport.apply(fixes, to: candidate.string),
-                box: NormalizedRect(x: (Double(b.minX) * PW - m) / W, y: ((1 - Double(b.maxY)) * PH - m) / H,
+                box: PageSnapCore.NormalizedRect(x: (Double(b.minX) * PW - m) / W, y: ((1 - Double(b.maxY)) * PH - m) / H,
                                     width: Double(b.width) * PW / W, height: Double(b.height) * PH / H),
                 confidence: Double(candidate.confidence),
                 color: inkColor(image, normalized: b)
             )
+            return ReadLine(ocrLine: line, candidate: candidate, fixes: fixes)
         }
-        return OCRPage(index: index, lines: lines, pixelWidth: original.width, pixelHeight: original.height)
+    }
+
+    // MARK: - 두 판독 비교
+
+    /// 같은 줄을 찾아, 두 판독이 다른 낱말만 잘라 문맥 없이 다시 읽고 더 가까운 쪽으로 바꾼다.
+    /// - Parameter image: `primary`를 읽은 이미지 (낱말 위치는 `primary` 후보 기준)
+    static func arbitrate(_ primary: [ReadLine], with secondary: [ReadLine], image: CGImage) -> [ReadLine] {
+        primary.map { line in
+            guard let other = secondary.max(by: { overlap($0.ocrLine.box, line.ocrLine.box) < overlap($1.ocrLine.box, line.ocrLine.box) }),
+                  overlap(other.ocrLine.box, line.ocrLine.box) > 0.5,
+                  other.ocrLine.text != line.ocrLine.text else { return line }
+            var replacements: [(range: Range<String.Index>, text: String)] = []
+            let text = line.ocrLine.text
+            for wordDiff in ReadingArbiter.wordDiffs(primary: text, alternate: other.ocrLine.text) {
+                guard let diff = ReadingArbiter.core(of: wordDiff) else { continue }
+                // 한자는 한국어 모델로 판정할 수 없다 (한자 보정이 따로 맡는다)
+                if (diff.primary + diff.alternate).unicodeScalars.contains(where: HanjaSupport.isIdeograph) { continue }
+                guard let box = rawBox(of: diff, in: line),
+                      let crop = cropForRecognition(image, normalized: box, padX: 0.3),
+                      let reread = recognizeCandidates(crop, languages: languages, count: 1).first,
+                      ReadingArbiter.prefersAlternate(reread: reread, primary: diff.primary, alternate: diff.alternate)
+                else { continue }
+                let lower = text.index(text.startIndex, offsetBy: diff.primaryRange.lowerBound)
+                let upper = text.index(text.startIndex, offsetBy: diff.primaryRange.upperBound)
+                replacements.append((range: lower..<upper, text: diff.alternate))
+            }
+            guard !replacements.isEmpty else { return line }
+            var fixed = line
+            fixed.ocrLine.text = HanjaSupport.apply(replacements, to: text)
+            return fixed
+        }
+    }
+
+    /// 낱말의 원래 후보 기준 위치. 보정(한자·빠진 글자)으로 글자 수가 달라졌으므로 그만큼 위치를 되돌려 찾고,
+    /// 보정으로 바뀐 글자가 낱말 안에 있으면 원래 후보에서 찾을 수 없어 nil.
+    private static func rawBox(of diff: ReadingArbiter.WordDiff, in line: ReadLine) -> CGRect? {
+        let raw = line.candidate.string
+        var shift = 0  // 보정 결과 글자 수 - 원래 글자 수 (낱말 앞쪽 보정만)
+        var finalCursor = 0
+        for fix in line.fixes.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            let rawStart = raw.distance(from: raw.startIndex, to: fix.range.lowerBound)
+            let rawLength = raw.distance(from: fix.range.lowerBound, to: fix.range.upperBound)
+            let finalStart = rawStart + shift
+            finalCursor = finalStart + fix.text.count
+            if finalCursor <= diff.primaryRange.lowerBound {
+                shift += fix.text.count - rawLength
+            } else if finalStart < diff.primaryRange.upperBound {
+                return nil
+            }
+        }
+        let start = diff.primaryRange.lowerBound - shift
+        guard start >= 0, start + diff.primary.count <= raw.count else { return nil }
+        let lower = raw.index(raw.startIndex, offsetBy: start)
+        let upper = raw.index(lower, offsetBy: diff.primary.count)
+        guard raw[lower..<upper] == diff.primary else { return nil }
+        return (try? line.candidate.boundingBox(for: lower..<upper))?.boundingBox
+    }
+
+    /// 두 상자가 겹치는 정도 (작은 쪽 면적 대비)
+    private static func overlap(_ a: PageSnapCore.NormalizedRect, _ b: PageSnapCore.NormalizedRect) -> Double {
+        let w: Double = min(a.maxX, b.maxX) - max(a.x, b.x)
+        let h: Double = min(a.maxY, b.maxY) - max(a.y, b.y)
+        guard w > 0, h > 0 else { return 0 }
+        let smaller: Double = min(a.width * a.height, b.width * b.height)
+        return w * h / max(smaller, 1e-9)
     }
 
     /// 인식용 여백: 이미지 폭의 1.5% (본문 글자 하나보다 조금 큼). 실제 캡처로 20~120px을 비교해 가장 안정적인 값.
     static let marginRatio = 0.015
 
     /// 둘레에 여백을 붙인 이미지. 여백 색은 네 모서리 픽셀의 평균(배경색)이다.
-    /// (쪽 전체 1.5배 확대도 비교했으나 "뤼"는 읽혀도 한자·괄호가 더 깨져 쓰지 않는다)
+    /// (쪽 전체 확대는 쓰지 않는다: Vision이 내부에서 정해진 크기로 다시 줄여 처리하므로 0.5~2배 모두 처리 시간이 같고
+    ///  정보가 늘지 않는다. 결과가 흔들릴 뿐이라 "뤼"가 읽히는 대신 한자·괄호가 깨지는 곳이 생긴다)
     static func paddedForRecognition(_ image: CGImage, margin: Int) -> CGImage? {
         let w = image.width + margin * 2, h = image.height + margin * 2
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -183,10 +269,14 @@ enum TextRecognizer {
 
     /// 잘라 낸 조각 하나를 한국어 모델로 읽은 후보들 (1순위가 옆 글자 조각을 잘못 읽는 경우가 있어 몇 개를 본다)
     private static func recognizeKoreanCandidates(_ image: CGImage, count: Int = 3) -> [String] {
+        recognizeCandidates(image, languages: ["ko-KR"], count: count)
+    }
+
+    private static func recognizeCandidates(_ image: CGImage, languages: [String], count: Int) -> [String] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["ko-KR"]
+        request.recognitionLanguages = languages
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do { try handler.perform([request]) } catch { return [] }
         // 조각이 여러 덩어리로 읽히면("|", "힘이") 덩어리마다 같은 순위의 후보를 이어 붙인다
