@@ -60,11 +60,14 @@ public struct BookDocument: Sendable, Equatable {
     }
 
     /// 쪽별 분석 결과를 이어 붙여 책을 만든다. 제목·저자와 한두 글자만 다르게 읽힌 곳은 바로잡는다.
-    /// - Parameter imagePages: 이미지로 넣을 캡처 번호
-    public static func assemble(title: String, author: String, pages: [PageAnalysis], imagePages: Set<Int>) -> BookDocument {
+    /// - Parameters:
+    ///   - imagePages: 이미지로 넣을 캡처 번호
+    ///   - excludedPages: 빼는 캡처 번호 (빈 쪽, 로딩 화면, 마지막 안내 화면 등)
+    public static func assemble(title: String, author: String, pages: [PageAnalysis], imagePages: Set<Int>,
+                                excludedPages: Set<Int> = []) -> BookDocument {
         let references = TitleCorrection.references(title: title, author: author)
         var blocks: [BookBlock] = []
-        for page in pages {
+        for page in pages where !excludedPages.contains(page.index) {
             if imagePages.contains(page.index) {
                 blocks.append(BookBlock(kind: .image, text: "", page: page.index))
                 continue

@@ -482,7 +482,10 @@ public struct TextReconstructor: Sendable {
             return true
         }
         if let gap = cur.gapBefore, gap > metrics.paragraphGap { return true }
-        if prev.sizeClass != cur.sizeClass { return true }
+        // 글자 크기가 바뀌면 새 문단. 단, 앞 줄이 오른쪽 끝까지 차 있고 문장이 끝나지 않았으면 문장이 이어지는 것이다
+        // (본문 속 작은 글씨 괄호 "(지금은 계 / 약서에 …)"가 줄을 넘어가 줄마다 크기가 다르게 재지는 경우)
+        let sentenceContinues = prev.rightGap < 0.04 && !Self.endsSentence(prev.text)
+        if prev.sizeClass != cur.sizeClass, !sentenceContinues { return true }
         if prev.centered != cur.centered || prev.rightAligned != cur.rightAligned { return true }
         let inListItem = first.hasListMarker
         // 들여쓰기가 늘어나면 새 문단(첫 줄 들여쓰기) 또는 블록 인용의 시작. 목록 항목의 내어쓰기 줄은 예외
@@ -590,8 +593,9 @@ public struct TextReconstructor: Sendable {
         blocks.append(block)
     }
 
+    /// 문단 글자 크기: 글자 수로 가중한 중앙값 (짧은 끝줄 하나가 문단 전체 크기를 바꾸지 않게)
     static func sizeClass(of group: [LineInfo]) -> SizeClass {
-        sizeClass(ofRatio: Metrics.median(group.map(\.size)) ?? 1)
+        sizeClass(ofRatio: Metrics.weightedMedian(group.map { ($0.size, Double($0.text.count)) }) ?? 1)
     }
 
     /// 본문 대비 글자 크기 비율 → 크기 단계

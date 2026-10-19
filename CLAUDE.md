@@ -9,6 +9,7 @@
 
 ```bash
 swift test                    # PageSnapCore 단위 테스트
+bash scripts/make_icon.sh     # Resources/AppIcon-1024.png → Resources/AppIcon.icns (아이콘 바꿀 때만)
 bash scripts/build_app.sh     # release 빌드 → build/PageSnap.app (PageSnap Local Signing 인증서로 서명, 권한 유지)
 ```
 

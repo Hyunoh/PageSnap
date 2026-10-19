@@ -222,4 +222,23 @@ final class TypographyTests: XCTestCase {
             XCTAssertTrue(XMLParser(data: entry.data).parse(), entry.path)
         }
     }
+
+    /// 실제 43쪽: 본문 속 작은 글씨 괄호가 줄을 넘어가 둘째 줄만 작게 재짐 → 문단을 끊지 않는다
+    func testSmallParentheticalWrappingDoesNotSplitParagraph() {
+        let first = "항구의 새벽은 언제나 비릿한 소금 냄새로 시작되었다(지금은 계"  // 오른쪽 끝까지 찬 줄
+        let p = page(43, [
+            L(longA, x: 0.14, y: 0.10, w: 0.76),
+            L(first, y: 0.14),
+            L("약서에 모든 것을 증빙해놓는다).", y: 0.18, h: 0.021),   // 작은 글씨 줄
+            L(longA, x: 0.14, y: 0.25, w: 0.76),
+            L(longB, y: 0.29, w: 0.8),
+            L("그래서 끝났다.", y: 0.33)
+        ])
+        let blocks = TextReconstructor().analyze([p])[0].blocks
+        XCTAssertEqual(blocks.count, 2, blocks.map(\.text).joined(separator: " | "))
+        // (낱말 가운데 줄바꿈 "계 / 약서"는 사전 없이는 가릴 수 없어 띄어쓰기 여부는 검사하지 않는다)
+        XCTAssertTrue(blocks[0].text.contains("(지금은 계"), blocks[0].text)
+        XCTAssertTrue(blocks[0].text.hasSuffix("약서에 모든 것을 증빙해놓는다)."), blocks[0].text)
+        XCTAssertEqual(blocks[0].style.size, .normal)
+    }
 }

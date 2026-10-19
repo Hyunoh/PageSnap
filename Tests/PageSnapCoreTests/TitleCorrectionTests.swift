@@ -52,4 +52,16 @@ final class TitleCorrectionTests: XCTestCase {
         XCTAssertEqual(doc.blocks[0].text, "독서의\n기술")
         XCTAssertEqual(doc.chapters().map(\.title), ["독서의 기술"])
     }
+
+    /// 미리보기에서 뺀 쪽(빈 쪽, 로딩 화면, 마지막 안내 화면)은 EPUB에 들어가지 않는다
+    func testAssembleSkipsExcludedPages() {
+        func page(_ i: Int, _ text: String) -> PageAnalysis {
+            PageAnalysis(index: i, lines: [], blocks: [PageBlock(kind: .paragraph, text: text)], charCount: text.count,
+                         meanConfidence: 1, imageSuggestion: nil)
+        }
+        let pages = [page(1, "첫 쪽"), page(2, ""), page(3, "셋째 쪽"), page(4, "마지막 페이지입니다")]
+        let doc = BookDocument.assemble(title: "t", author: "", pages: pages, imagePages: [2], excludedPages: [2, 4])
+        XCTAssertEqual(doc.blocks.map(\.page), [1, 3])
+        XCTAssertFalse(doc.blocks.contains { $0.kind == .image })
+    }
 }

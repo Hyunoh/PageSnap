@@ -1,7 +1,7 @@
 import PageSnapCore
 import SwiftUI
 
-/// 글자 인식 미리보기: 원본 쪽과 재구성한 텍스트를 나란히 보여 주고, 쪽마다 "이미지로 넣기"를 고른다.
+/// 글자 인식 미리보기: 원본 쪽과 재구성한 텍스트를 나란히 보여 주고, 쪽마다 "이미지로 넣기"·"이 쪽 빼기"를 고른다.
 struct OCRPreviewView: View {
     @Environment(AppModel.self) private var model
     @Bindable var review: OCRReview
@@ -18,20 +18,26 @@ struct OCRPreviewView: View {
         VStack(spacing: 0) {
             topBar
             Divider()
-            HStack(spacing: 0) {
+            // 칸 사이 경계를 끌어 너비를 바꿀 수 있다
+            HSplitView {
                 pageList
-                    .frame(width: 160)
-                Divider()
+                    .frame(minWidth: 150, idealWidth: 190, maxWidth: 320)
                 originalPane
-                    .frame(width: 320)
-                Divider()
+                    .frame(minWidth: 260, idealWidth: 460, maxWidth: .infinity)
                 textPane
-                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: 360, idealWidth: 560, maxWidth: .infinity)
             }
             Divider()
             bottomBar
         }
-        .frame(width: 1000, height: 680)
+        .frame(minWidth: 900, idealWidth: 1280, maxWidth: .infinity, minHeight: 600, idealHeight: 840, maxHeight: .infinity)
+        // SwiftUI 시트는 크기 조절이 꺼져 있고 최소 크기로 뜬다. 창 크기 조절을 켜고 화면에 맞게 크게 연다.
+        .background(WindowAccessor { window in
+            guard let window, !window.styleMask.contains(.resizable) else { return }
+            window.styleMask.insert(.resizable)
+            let visible = (window.screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
+            window.setContentSize(CGSize(width: min(1600, visible.width * 0.9), height: min(1000, visible.height * 0.9)))
+        })
         .task(id: review.selectedPage) {
             original = nil
             if let url = review.frames[review.selectedPage] {
@@ -53,8 +59,13 @@ struct OCRPreviewView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 140)
             Spacer()
+            let blank = review.blankPages.filter { !review.isExcluded($0) }
+            if !blank.isEmpty {
+                Button("빈 쪽 모두 빼기 (\(blank.count))") { review.excludeBlankPages() }
+                    .help("글자가 하나도 인식되지 않은 쪽(로딩 화면, 빈 쪽 등)을 EPUB에서 뺍니다")
+            }
             let doc = review.document
-            Text("\(review.pages.count)쪽 · 문단 \(doc.paragraphCount) · 제목 \(doc.headingCount) · ⚠ \(review.suggestedCount)쪽 · 이미지 \(review.imagePages.count)쪽")
+            Text("\(review.pages.count)쪽 · 문단 \(doc.paragraphCount) · 제목 \(doc.headingCount) · ⚠ \(review.suggestedCount)쪽 · 이미지 \(review.imagePages.subtracting(review.excludedPages).count)쪽 · 빠짐 \(review.excludedPages.count)쪽")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -70,25 +81,39 @@ struct OCRPreviewView: View {
             set: { if let page = $0 { review.selectedPage = page } }
         )) {
             ForEach(review.pages, id: \.index) { page in
+                let excluded = review.isExcluded(page.index)
                 HStack {
                     Text("\(page.index)쪽")
                         .monospacedDigit()
-                    if let heading = page.blocks.first(where: { $0.kind == .heading }) {
-                        Text(heading.text)
+                        .strikethrough(excluded)
+                    if let heading = review.headingLabel(page) {
+                        Text(heading)
                             .lineLimit(1)
                             .foregroundStyle(.secondary)
+                            .strikethrough(excluded)
                     }
                     Spacer()
-                    if review.isImage(page.index) {
+                    if excluded {
+                        Text("빠짐").font(.caption2).foregroundStyle(.red)
+                    } else if review.isImage(page.index) {
                         Text("이미지").font(.caption2).foregroundStyle(.secondary)
                     } else if page.suggestsImage {
                         Text("⚠").font(.caption).foregroundStyle(.orange)
                     }
                 }
                 .tag(page.index)
+                .opacity(excluded ? 0.55 : 1)
+                .contextMenu {
+                    Button(excluded ? "이 쪽 되살리기" : "이 쪽 빼기") { review.setExcluded(page.index, !excluded) }
+                }
             }
         }
         .listStyle(.sidebar)
+        // Delete 키로 고른 쪽을 빼거나 되살린다
+        .onDeleteCommand {
+            guard !isBusy else { return }
+            review.setExcluded(review.selectedPage, !review.isExcluded(review.selectedPage))
+        }
     }
 
     private var originalPane: some View {
@@ -119,7 +144,17 @@ struct OCRPreviewView: View {
             if let page = review.selected {
                 VStack(alignment: .leading, spacing: 12) {
                     flagBox(page)
-                    if review.isImage(page.index) {
+                    if review.isExcluded(page.index) {
+                        VStack(spacing: 4) {
+                            Text("이 쪽은 EPUB에서 빠집니다")
+                            Text("되살리려면 \"이 쪽 빼기\"를 끄거나, 목록에서 Delete 키를 다시 누르세요")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(20)
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(.red.opacity(0.6)))
+                    } else if review.isImage(page.index) {
                         let p = model.settings.kindleProfile
                         VStack(spacing: 4) {
                             Text("이 쪽은 \(p.isColor ? "컬러" : "흑백") 이미지로 EPUB에 들어갑니다")
@@ -155,6 +190,14 @@ struct OCRPreviewView: View {
             ))
             .toggleStyle(.switch)
             .controlSize(.small)
+            .disabled(isBusy || review.isExcluded(page.index))
+            Toggle("이 쪽 빼기", isOn: Binding(
+                get: { review.isExcluded(page.index) },
+                set: { review.setExcluded(page.index, $0) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(.red)
             .disabled(isBusy)
         }
         .font(.callout)
