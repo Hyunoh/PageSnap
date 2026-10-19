@@ -134,6 +134,8 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     public var resumeCountdownSeconds: Int = 3
     public var minWait: Double = 0.3
     public var maxWait: Double = 5.0
+    /// 넘긴 뒤 빈 화면(로딩 화면)이면 내용이 나타날 때까지 기다리는 최대 시간. 넘기면 빈 쪽으로 보고 저장한다.
+    public var loadingMaxWait: Double = 20
     public var sampleInterval: Double = 0.15
     public var requiredStableSamples: Int = 2
     public var endRetryCount: Int = 2
@@ -160,6 +162,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         countdownSeconds = d.countdownSeconds
         minWait = d.minWait
         maxWait = d.maxWait
+        loadingMaxWait = d.loadingMaxWait
         endRetryCount = d.endRetryCount
         maxPages = d.maxPages
     }
@@ -170,6 +173,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         resumeCountdownSeconds = min(max(resumeCountdownSeconds, 1), 10)
         minWait = min(max(minWait, 0.05), 10)
         maxWait = min(max(maxWait, minWait + 0.2), 60)
+        loadingMaxWait = min(max(loadingMaxWait, 0), 120)
         sampleInterval = min(max(sampleInterval, 0.05), 2)
         requiredStableSamples = min(max(requiredStableSamples, 1), 10)
         endRetryCount = min(max(endRetryCount, 0), 10)
@@ -179,7 +183,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     // 이후 버전에서 필드가 추가되어도 기존 저장값을 읽을 수 있도록 누락된 키는 기본값을 쓴다.
     private enum CodingKeys: String, CodingKey {
         case displayUUID, regions, lastRegions, nextKey, stopHotKey, countdownSeconds, resumeCountdownSeconds
-        case minWait, maxWait, sampleInterval, requiredStableSamples, endRetryCount, retryDelay
+        case minWait, maxWait, loadingMaxWait, sampleInterval, requiredStableSamples, endRetryCount, retryDelay
         case maxPages, quality, outputFolderPath, comparator, bookKind, kindleProfileID
     }
 
@@ -195,6 +199,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         resumeCountdownSeconds = try c.decodeIfPresent(Int.self, forKey: .resumeCountdownSeconds) ?? d.resumeCountdownSeconds
         minWait = try c.decodeIfPresent(Double.self, forKey: .minWait) ?? d.minWait
         maxWait = try c.decodeIfPresent(Double.self, forKey: .maxWait) ?? d.maxWait
+        loadingMaxWait = try c.decodeIfPresent(Double.self, forKey: .loadingMaxWait) ?? d.loadingMaxWait
         sampleInterval = try c.decodeIfPresent(Double.self, forKey: .sampleInterval) ?? d.sampleInterval
         requiredStableSamples = try c.decodeIfPresent(Int.self, forKey: .requiredStableSamples) ?? d.requiredStableSamples
         endRetryCount = try c.decodeIfPresent(Int.self, forKey: .endRetryCount) ?? d.endRetryCount

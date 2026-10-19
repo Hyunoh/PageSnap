@@ -208,7 +208,8 @@ final class CaptureSession {
             var afterTurn = savedCount > 0
             while true {
                 try Task.checkCancellation()
-                let frame = try await waitForStableFrame(afterTurn: afterTurn)
+                var frame = try await waitForStableFrame(afterTurn: afterTurn)
+                frame = try await waitWhileBlank(frame)
                 let same = lastSavedFrame.map { settings.comparator.isSame($0, frame) } ?? false
 
                 switch policy.decide(sameAsLastSaved: same, retriesSoFar: retries) {
@@ -270,6 +271,27 @@ final class CaptureSession {
             throw CancellationError()
         }
         KeySender.send(settings.nextKey)
+    }
+
+    /// 빈 화면(뷰어의 로딩 화면)이면 내용이 나타날 때까지 기다렸다가 다시 안정된 프레임을 돌려준다.
+    /// 로딩 화면도 잠시 멈춰 있어 안정화만으로는 걸러지지 않는다. 그대로 저장하고 넘기면 불러오던 쪽을 건너뛰게 된다.
+    /// 제한 시간이 지나도 비어 있으면 정말 빈 쪽으로 보고 그대로 돌려준다.
+    private func waitWhileBlank(_ frame: GrayFrame) async throws -> GrayFrame {
+        guard LoadingScreen.isBlank(frame), settings.loadingMaxWait > 0, let capturer else { return frame }
+        logger.info("blank screen after turn (loading?), waiting for content")
+        let deadline = ContinuousClock.now + .seconds(settings.loadingMaxWait)
+        var current = frame
+        while LoadingScreen.isBlank(current), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .seconds(settings.sampleInterval))
+            let image = try await capturer.capture(maxWidth: Self.compareWidth)
+            guard let sample = GrayFrame(cgImage: image, maxWidth: Self.compareWidth) else { throw CancellationError() }
+            // 내용이 나타나기 시작했으면 다 그려질 때까지 기다린다
+            current = LoadingScreen.isBlank(sample) ? sample : try await waitForStableFrame(afterTurn: false)
+        }
+        if LoadingScreen.isBlank(current) {
+            logger.info("still blank after \(self.settings.loadingMaxWait)s, saving as a blank page")
+        }
+        return current
     }
 
     /// 화면이 멈출 때까지 저해상도로 샘플링하고, 안정된 프레임을 돌려준다.

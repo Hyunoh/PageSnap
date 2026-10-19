@@ -289,6 +289,9 @@ private struct AdvancedSettingsSheet: View {
                 LabeledContent("최대 대기") {
                     numberField(value: $draft.maxWait, unit: "초")
                 }
+                LabeledContent("로딩 화면 최대 대기") {
+                    numberField(value: $draft.loadingMaxWait, unit: "초")
+                }
                 LabeledContent("마지막 페이지 확인 재시도") {
                     Stepper("\(draft.endRetryCount)회", value: $draft.endRetryCount, in: 0...10)
                 }
@@ -306,9 +309,9 @@ private struct AdvancedSettingsSheet: View {
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
-            .frame(minHeight: 270)
+            .frame(minHeight: 310)
 
-            Text("넘긴 뒤 화면이 \(draft.sampleInterval.formatted())초 간격으로 \(draft.requiredStableSamples)회 연속 변하지 않으면 캡처합니다. 최대 대기를 넘기면 그 시점 화면을 캡처합니다.")
+            Text("넘긴 뒤 화면이 \(draft.sampleInterval.formatted())초 간격으로 \(draft.requiredStableSamples)회 연속 변하지 않으면 캡처합니다. 최대 대기를 넘기면 그 시점 화면을 캡처합니다. 넘긴 뒤 화면이 비어 있으면(뷰어의 로딩 화면) 내용이 나타날 때까지 로딩 화면 최대 대기만큼 기다리고, 그래도 비어 있으면 빈 쪽으로 저장합니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -322,6 +325,7 @@ private struct AdvancedSettingsSheet: View {
                     var s = model.settings
                     s.minWait = draft.minWait
                     s.maxWait = draft.maxWait
+                    s.loadingMaxWait = draft.loadingMaxWait
                     s.endRetryCount = draft.endRetryCount
                     s.maxPages = draft.maxPages
                     s.countdownSeconds = draft.countdownSeconds
