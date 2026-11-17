@@ -41,6 +41,8 @@ public struct EPUBBuilder: Sendable {
     public var document: BookDocument
     /// 이미지 블록에 쓸 쪽 이미지 (JPEG)
     public var images: [Int: Data]
+    /// 그림 블록에 쓸 잘라 낸 그림 (JPEG). 쪽 번호 + 쪽 안 순번이 키다. 데이터가 없는 그림 블록은 건너뛴다.
+    public var figures: [FigureKey: Data]
     /// 표지 이미지 (JPEG). 첫 블록이 같은 쪽 이미지면 본문에서는 빼고 표지로만 쓴다.
     public var cover: Image?
     public var identifier: String
@@ -48,10 +50,12 @@ public struct EPUBBuilder: Sendable {
     public var modified: Date
     public var pagesPerChunk: Int
 
-    public init(document: BookDocument, images: [Int: Data], cover: Image?, identifier: String = UUID().uuidString,
+    public init(document: BookDocument, images: [Int: Data], cover: Image?, figures: [FigureKey: Data] = [:],
+                identifier: String = UUID().uuidString,
                 language: String = "ko", modified: Date = Date(), pagesPerChunk: Int = 30) {
         self.document = document
         self.images = images
+        self.figures = figures
         self.cover = cover
         self.identifier = identifier
         self.language = language
@@ -60,6 +64,7 @@ public struct EPUBBuilder: Sendable {
     }
 
     static func imagePath(page: Int) -> String { String(format: "images/page-%04d.jpg", page) }
+    static func figurePath(_ key: FigureKey) -> String { String(format: "images/fig-%04d-%d.jpg", key.page, key.index) }
     static func chapterPath(_ i: Int) -> String { String(format: "chapter-%03d.xhtml", i) }
 
     /// ZIP에 넣을 항목 목록. `mimetype`이 첫 항목이다.
@@ -88,6 +93,7 @@ public struct EPUBBuilder: Sendable {
         }
 
         var usedImages: [Int] = []
+        var usedFigures: [FigureKey] = []
         for (i, chapter) in chapters.enumerated() {
             let path = Self.chapterPath(i + 1)
             var body = ""
@@ -97,6 +103,12 @@ public struct EPUBBuilder: Sendable {
                     guard images[block.page] != nil else { continue }
                     usedImages.append(block.page)
                     body += #"<div class="page-image"><img src="\#(Self.imagePath(page: block.page))" alt="\#(block.page)쪽"/></div>"# + "\n"
+                    continue
+                }
+                if block.kind == .figure {
+                    guard let key = block.figureKey, figures[key] != nil else { continue }
+                    usedFigures.append(key)
+                    body += #"<div class="figure"><img src="\#(Self.figurePath(key))" alt="\#(key.page)쪽 그림"/></div>"# + "\n"
                     continue
                 }
                 if block.kind == .heading, block.headingLevel >= 3 { sectionNumber += 1 }
@@ -112,7 +124,13 @@ public struct EPUBBuilder: Sendable {
             manifest.append(#"<item id="img\#(page)" href="\#(Self.imagePath(page: page))" media-type="image/jpeg"/>"#)
         }
 
-        entries.append(ZipEntry(path: "OEBPS/style.css", text: styleCSS))
+        for key in usedFigures {
+            entries.append(ZipEntry(path: "OEBPS/" + Self.figurePath(key), data: figures[key]!))
+            manifest.append(#"<item id="fig\#(key.page)-\#(key.index)" href="\#(Self.figurePath(key))" media-type="image/jpeg"/>"#)
+        }
+
+        // 그림이 없는 책은 CSS도 지금과 똑같다
+        entries.append(ZipEntry(path: "OEBPS/style.css", text: styleCSS + (usedFigures.isEmpty ? "" : figureCSS)))
         entries.append(ZipEntry(path: "OEBPS/nav.xhtml", text: navXHTML(title: title, chapters: chapters)))
         entries.append(ZipEntry(path: "OEBPS/toc.ncx", text: tocNCX(title: title, chapters: chapters)))
         manifest.append(#"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#)
@@ -162,6 +180,15 @@ public struct EPUBBuilder: Sendable {
         .page-image img { max-width: 100%; max-height: 95vh; }
         .cover { margin: 0; padding: 0; text-align: center; }
         .cover img { max-width: 100%; max-height: 100vh; }
+        """
+    }
+
+    /// 그림이 든 책에만 덧붙는 CSS
+    private var figureCSS: String {
+        """
+
+        .figure { margin: 1em 0; text-align: center; page-break-inside: avoid; }
+        .figure img { max-width: 100%; }
         """
     }
 
@@ -227,7 +254,7 @@ public struct EPUBBuilder: Sendable {
             return "<blockquote\(attributes(classes: cls, color: style.color, inset: style.inset))>\(stanzas)</blockquote>"
         case .footnote:
             return "<div class=\"footnote\"><p\(attributes(classes: [], color: style.color))>\(inline(block.text))</p></div>"
-        case .image:
+        case .image, .figure:
             return ""
         }
     }

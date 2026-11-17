@@ -11,8 +11,12 @@ public enum LineRole: String, Sendable, Equatable {
     case runningHeader
     /// 쪽 번호 (지움)
     case pageNumber
+    /// 그림·표 영역 안의 글자 (그래프 축 이름, 표 칸 글자). 본문에서는 빼고 그림 이미지에만 남는다.
+    case figureText
 
+    /// 쪽 번호·반복 머리글처럼 지운 줄. 그림 안 글자는 지운 것이 아니라 그림에 속한 것이라 포함하지 않는다.
     public var isRemoved: Bool { self == .runningHeader || self == .pageNumber }
+    public var isFigureText: Bool { self == .figureText }
 }
 
 public struct AnalyzedLine: Sendable, Equatable {
@@ -39,6 +43,8 @@ public enum PageBlockKind: String, Sendable, Equatable {
     case footnote
     /// 목록 항목 (•, 1., ①, 가. …)
     case listItem
+    /// 원본에서 잘라 넣을 그림·도식·표·그래프 (`PageBlock.region`)
+    case figure
 }
 
 /// 한 쪽 안에서 재구성한 블록.
@@ -53,17 +59,22 @@ public struct PageBlock: Sendable, Equatable {
     public var continuesFromPrevious = false
     /// 다음 쪽 첫 문단이 여기에 이어 붙는다.
     public var continuesToNext = false
+    /// 그림 블록의 원본 영역 (좌상단 원점, 0~1). 그림이 아니면 nil.
+    public var region: NormalizedRect?
     /// 제목 단계를 정할 때 쓰는 글자 높이
     var measure: Double = 0
+    /// 쪽 안에서 이 블록이 시작한 세로 위치 (쪽 높이 비율). 그림 블록을 끼워 넣을 자리를 찾는 데 쓴다.
+    var top: Double = 0
 
     public init(kind: PageBlockKind, text: String, style: BlockStyle = .plain, headingLevel: Int = 2,
-                continuesFromPrevious: Bool = false, continuesToNext: Bool = false) {
+                continuesFromPrevious: Bool = false, continuesToNext: Bool = false, region: NormalizedRect? = nil) {
         self.kind = kind
         self.text = text
         self.style = style
         self.headingLevel = headingLevel
         self.continuesFromPrevious = continuesFromPrevious
         self.continuesToNext = continuesToNext
+        self.region = region
     }
 }
 
@@ -80,6 +91,11 @@ public struct PageAnalysis: Sendable, Equatable {
     public var imageSuggestion: String?
 
     public var suggestsImage: Bool { imageSuggestion != nil }
+
+    /// 찾은 그림 영역 (블록에서 뽑는다, 위→아래)
+    public var figures: [NormalizedRect] { blocks.compactMap(\.region) }
+    /// 그림 영역 안에 들어 본문에서 빠진 글자 줄 수
+    public var figureTextLineCount: Int { lines.filter { $0.role.isFigureText }.count }
 }
 
 /// OCR 결과(줄의 위치·크기·색)를 책 구조로 재구성한다. LLM 없이 조판 규칙만으로 판단한다.
@@ -115,8 +131,11 @@ public struct TextReconstructor: Sendable {
     // MARK: - 분석
 
     public func analyze(_ pages: [OCRPage]) -> [PageAnalysis] {
-        let sized = pages.map { Self.mergeSizedFragments($0) }
-        let merged = zip(pages, sized).map { page, lines -> OCRPage in
+        // 그림 영역 안 글자 줄은 조각 합치기 전에 갈라 둔다. 밖의 줄만 지금 파이프라인을 탄다.
+        let splits = pages.map { Self.splitFigureLines($0) }
+        let outside = splits.map(\.outside)
+        let sized = outside.map { Self.mergeSizedFragments($0) }
+        let merged = zip(outside, sized).map { page, lines -> OCRPage in
             var p = page
             p.lines = lines.map(\.line)
             return p
@@ -134,12 +153,38 @@ public struct TextReconstructor: Sendable {
         let metrics = Metrics(pages: roled)
 
         var result: [PageAnalysis] = []
-        for (page, lines) in zip(merged, roled) {
-            result.append(analyzePage(page, lines: lines, metrics: metrics))
+        for (index, (page, lines)) in zip(merged, roled).enumerated() {
+            result.append(analyzePage(page, lines: lines, figureLines: splits[index].inside, metrics: metrics))
         }
         assignHeadingLevels(&result)
         linkAcrossPages(&result)
         return result
+    }
+
+    // MARK: 그림 영역 안 줄
+
+    /// 줄 상자 중심이 그림 영역 안이면 안, 아니면 밖. 그림 영역이 없으면 쪽을 그대로 돌려준다.
+    static func splitFigureLines(_ page: OCRPage) -> (outside: OCRPage, inside: [AnalyzedLine]) {
+        guard !page.figures.isEmpty else { return (page, []) }
+        var outsideLines: [OCRLine] = [], insideLines: [OCRLine] = []
+        for line in page.lines {
+            if page.figures.contains(where: { $0.containsCenter(of: line.box) }) {
+                insideLines.append(line)
+            } else {
+                outsideLines.append(line)
+            }
+        }
+        var outside = page
+        outside.lines = outsideLines
+        let inside = insideLines
+            .map { line -> AnalyzedLine in
+                var l = line
+                l.text = l.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return AnalyzedLine(text: l.text, box: l.box, confidence: l.confidence, role: .figureText, color: l.color)
+            }
+            .filter { !$0.text.isEmpty }
+            .sorted { ($0.box.midY, $0.box.x) < ($1.box.midY, $1.box.x) }
+        return (outside, inside)
     }
 
     // MARK: 줄 조각 합치기
@@ -349,6 +394,8 @@ public struct TextReconstructor: Sendable {
         let size: Double
         /// 앞 줄과의 빈 공간 (쪽 첫 줄이면 nil)
         let gapBefore: Double?
+        /// 앞 줄과의 사이에 그림 영역이 끼어 있다. 이때 빈 공간은 그림 여백일 수 있어 문단 간격으로 읽지 않는다.
+        var figureBefore = false
 
         var text: String { line.text }
         var centered: Bool { leftGap > 0.08 && rightGap > 0.08 && abs(leftGap - rightGap) < 0.05 }
@@ -381,7 +428,8 @@ public struct TextReconstructor: Sendable {
 
     // MARK: 쪽 재구성
 
-    private func analyzePage(_ page: OCRPage, lines input: [AnalyzedLine], metrics: Metrics) -> PageAnalysis {
+    private func analyzePage(_ page: OCRPage, lines input: [AnalyzedLine], figureLines: [AnalyzedLine] = [],
+                             metrics: Metrics) -> PageAnalysis {
         var lines = input
         // 큰 글씨 줄
         for i in lines.indices where lines[i].role == .body {
@@ -419,18 +467,32 @@ public struct TextReconstructor: Sendable {
         let textWidth = max(rightEdge - leftMargin, 0.01)
         let em = metrics.bodyEm * page.heightToWidth  // 1글자 너비 (가로 정규화 단위)
 
+        // 줄 사이 빈 공간에서는 그 사이에 낀 그림 영역의 높이를 뺀다 (그림이 설명하는 빈 공간은 빈 공간이 아니다)
+        let figures = page.figures.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
+        func gap(from top: Double, to bottom: Double) -> Double {
+            let raw = bottom - top
+            guard !figures.isEmpty else { return raw }
+            let covered = Self.coveredLength(figures, from: top, to: bottom)
+            return covered > 0 ? max(0, raw - covered) : raw
+        }
+        func figureBetween(_ top: Double, _ bottom: Double) -> Bool {
+            !figures.isEmpty && Self.coveredLength(figures, from: top, to: bottom) > 0
+        }
+
         var infos: [LineInfo] = []
         var previousBottom: Double?
         for i in content {
             let l = lines[i]
-            infos.append(LineInfo(
+            var info = LineInfo(
                 line: l,
                 indent: max(0, l.box.x - leftMargin) / max(em, 0.0001),
                 leftGap: max(0, l.box.x - leftMargin) / textWidth,
                 rightGap: max(0, rightEdge - l.box.maxX) / textWidth,
                 size: l.em / metrics.bodyEm,
-                gapBefore: previousBottom.map { l.box.y - $0 }
-            ))
+                gapBefore: previousBottom.map { gap(from: $0, to: l.box.y) }
+            )
+            if let top = previousBottom { info.figureBefore = figureBetween(top, l.box.y) }
+            infos.append(info)
             previousBottom = l.box.maxY
         }
 
@@ -443,7 +505,9 @@ public struct TextReconstructor: Sendable {
                 var group: [LineInfo] = []
                 while i < infos.count, infos[i].line.role == role { group.append(infos[i]); i += 1 }
                 if role == .quote {
-                    blocks.append(epigraphBlock(group, metrics: metrics))
+                    var block = epigraphBlock(group, metrics: metrics)
+                    block.top = group[0].line.box.y
+                    blocks.append(block)
                 } else {
                     appendHeading(group, to: &blocks, metrics: metrics)
                 }
@@ -455,7 +519,18 @@ public struct TextReconstructor: Sendable {
                 group.append(infos[i])
                 i += 1
             }
-            blocks.append(bodyBlock(group, metrics: metrics))
+            var block = bodyBlock(group, metrics: metrics)
+            block.top = group[0].line.box.y
+            blocks.append(block)
+        }
+
+        // 그림 블록을 세로 위치 순서로 끼워 넣는다. 문단 한가운데에 낀 그림은 그 문단 뒤로 간다
+        // (문단은 그림을 건너 이어지고, 그림 뒤에 시작하는 첫 블록 앞에 놓이므로)
+        for f in figures {
+            var block = PageBlock(kind: .figure, text: "", region: f)
+            block.top = f.y
+            let at = blocks.firstIndex { $0.kind != .figure && $0.top > f.midY } ?? blocks.count
+            blocks.insert(block, at: at)
         }
 
         let contentLines = content.map { lines[$0] }
@@ -463,6 +538,31 @@ public struct TextReconstructor: Sendable {
         let totalChars = input.reduce(0) { $0 + $1.text.count }
         let meanConfidence = input.isEmpty ? 0
             : input.reduce(0.0) { $0 + $1.confidence * Double($1.text.count) } / Double(max(totalChars, 1))
+        let largestGap = infos.compactMap(\.gapBefore).max() ?? 0
+        // 가장 큰 빈 공간이 놓인 세로 띠 (앞 줄 아래 ~ 뒤 줄 위)
+        var gapBand: (top: Double, bottom: Double)?
+        var bestGap = -Double.infinity
+        for (a, b) in zip(infos, infos.dropFirst()) {
+            if let g = b.gapBefore, g > bestGap {
+                bestGap = g
+                gapBand = (a.line.box.maxY, b.line.box.y)
+            }
+        }
+
+        // 그림 안 글자 줄도 위→아래 순서로 `lines`에 넣는다 (본문 줄은 이미 y 순서)
+        if !figureLines.isEmpty {
+            var all: [AnalyzedLine] = []
+            var j = 0
+            for line in lines {
+                while j < figureLines.count, figureLines[j].box.midY < line.box.midY {
+                    all.append(figureLines[j])
+                    j += 1
+                }
+                all.append(line)
+            }
+            all.append(contentsOf: figureLines[j...])
+            lines = all
+        }
 
         return PageAnalysis(
             index: page.index,
@@ -470,8 +570,31 @@ public struct TextReconstructor: Sendable {
             blocks: blocks,
             charCount: charCount,
             meanConfidence: meanConfidence,
-            imageSuggestion: imageSuggestion(content: contentLines, charCount: charCount, confidence: meanConfidence)
+            imageSuggestion: imageSuggestion(content: contentLines, charCount: charCount, confidence: meanConfidence,
+                                             largestGap: largestGap,
+                                             emptyGap: isEmptyBand(gapBand, inkRegions: page.inkRegions, lineHeight: metrics.lineHeight))
         )
+    }
+
+    /// 구간 [from, to]와 겹치는 그림 영역들의 세로 길이 합 (겹친 영역은 한 번만 센다).
+    static func coveredLength(_ figures: [NormalizedRect], from: Double, to: Double) -> Double {
+        guard to > from else { return 0 }
+        let spans = figures.compactMap { f -> (Double, Double)? in
+            let a = max(f.y, from), b = min(f.maxY, to)
+            return b > a ? (a, b) : nil
+        }.sorted { $0.0 < $1.0 }
+        var total = 0.0
+        var current: (Double, Double)?
+        for span in spans {
+            if let c = current, span.0 <= c.1 {
+                current = (c.0, max(c.1, span.1))
+            } else {
+                if let c = current { total += c.1 - c.0 }
+                current = span
+            }
+        }
+        if let c = current { total += c.1 - c.0 }
+        return total
     }
 
     /// 앞 블록에 이어 붙이지 않고 새 블록을 시작할지.
@@ -481,7 +604,13 @@ public struct TextReconstructor: Sendable {
         if cur.hasListMarker, !Self.isHangulListMarker(cur.text) || prev.isShort || Self.endsSentence(prev.text) {
             return true
         }
-        if let gap = cur.gapBefore, gap > metrics.paragraphGap { return true }
+        if cur.figureBefore {
+            // 사이에 그림이 낀 줄: 빈 공간이 그림 여백인지 문단 간격인지 알 수 없으므로 크기를 근거로 쓰지 않고 흔적만 본다.
+            // 앞 줄이 오른쪽 끝까지 차 있고 문장이 끝나지 않았을 때만 같은 문단이다 (나머지 규칙은 아래에서 그대로 적용)
+            if !(prev.rightGap < 0.04 && !Self.endsSentence(prev.text)) { return true }
+        } else if let gap = cur.gapBefore, gap > metrics.paragraphGap {
+            return true
+        }
         // 글자 크기가 바뀌면 새 문단. 단, 앞 줄이 오른쪽 끝까지 차 있고 문장이 끝나지 않았으면 문장이 이어지는 것이다
         // (본문 속 작은 글씨 괄호 "(지금은 계 / 약서에 …)"가 줄을 넘어가 줄마다 크기가 다르게 재지는 경우)
         let sentenceContinues = prev.rightGap < 0.04 && !Self.endsSentence(prev.text)
@@ -538,7 +667,8 @@ public struct TextReconstructor: Sendable {
 
         var style = BlockStyle(
             indented: indented,
-            spaceBefore: (first.gapBefore ?? 0) > metrics.blankLineGap,
+            // 그림 바로 뒤의 빈 공간은 그림 여백일 수 있어 빈 줄로 보지 않는다
+            spaceBefore: !first.figureBefore && (first.gapBefore ?? 0) > metrics.blankLineGap,
             alignment: alignment,
             size: Self.sizeClass(of: group),
             color: Self.dominantColor(group),
@@ -558,7 +688,7 @@ public struct TextReconstructor: Sendable {
         }
         let style = BlockStyle(
             indented: false,
-            spaceBefore: (group[0].gapBefore ?? 0) > metrics.blankLineGap,
+            spaceBefore: !group[0].figureBefore && (group[0].gapBefore ?? 0) > metrics.blankLineGap,
             alignment: group.allSatisfy(\.centered) ? .center : .start,
             size: .normal,
             color: Self.dominantColor(group),
@@ -576,9 +706,11 @@ public struct TextReconstructor: Sendable {
             text += (stanzaBreak ? "\n\n" : "\n") + cur.text
         }
         // "1장" 같은 작은 장 번호가 쪽 맨 앞에 따로 있으면 제목에 합친다
+        var top = group[0].line.box.y
         if blocks.count == 1, blocks[0].kind == .paragraph, blocks[0].text.count <= 12,
            !blocks[0].text.contains("\n"), !Self.endsSentence(blocks[0].text) {
             text = blocks[0].text + " " + text
+            top = min(top, blocks[0].top)
             blocks.removeAll()
         }
         var block = PageBlock(kind: .heading, text: text, style: BlockStyle(
@@ -590,6 +722,7 @@ public struct TextReconstructor: Sendable {
             inset: group.allSatisfy(\.centered) ? 0 : Self.insetValue(group)
         ))
         block.measure = group.map(\.line.em).max() ?? metrics.bodyEm
+        block.top = top
         blocks.append(block)
     }
 
@@ -617,14 +750,24 @@ public struct TextReconstructor: Sendable {
         return similar.count * 2 >= group.count ? first : nil
     }
 
-    private func imageSuggestion(content: [AnalyzedLine], charCount: Int, confidence: Double) -> String? {
+    /// 가장 큰 빈 공간 띠에 잉크 덩어리가 하나도 걸치지 않는가. 감지가 돌지 않았으면(`inkRegions`가 nil) 판정하지 않는다.
+    /// 글자 가장자리 잔여물을 피하려고 띠의 위아래를 줄 높이의 절반씩 줄여서 본다.
+    private func isEmptyBand(_ band: (top: Double, bottom: Double)?, inkRegions: [NormalizedRect]?, lineHeight: Double) -> Bool {
+        guard let band, let inkRegions else { return false }
+        let top = band.top + 0.5 * lineHeight, bottom = band.bottom - 0.5 * lineHeight
+        guard bottom > top else { return false }
+        return !inkRegions.contains { $0.y < bottom && $0.maxY > top }
+    }
+
+    private func imageSuggestion(content: [AnalyzedLine], charCount: Int, confidence: Double, largestGap: Double,
+                                 emptyGap: Bool = false) -> String? {
         if content.isEmpty { return "인식된 글자 없음" }
         if charCount < options.minChars { return "글자 \(charCount)자 · 표지나 그림 쪽으로 보임" }
         if confidence < options.minConfidence {
             return "인식 신뢰도 낮음 (\(String(format: "%.2f", confidence)))"
         }
-        let largestGap = zip(content, content.dropFirst()).map { $1.box.y - $0.box.maxY }.max() ?? 0
-        if largestGap > options.figureGap { return "그림이 쪽의 큰 부분을 차지함" }
+        // 큰 빈 공간이 정말 빈 여백이면(예: 장 제목 아래 흰 공간) 그림이 아니다
+        if largestGap > options.figureGap, !emptyGap { return "그림이 쪽의 큰 부분을 차지함" }
         return nil
     }
 
@@ -657,13 +800,17 @@ public struct TextReconstructor: Sendable {
         guard pages.count > 1 else { return }
         for i in 1..<pages.count {
             let prev = pages[i - 1]
+            // 앞 쪽 끝이나 다음 쪽 처음에 그림 블록이 있으면 그림을 건너뛴 마지막·첫 블록끼리 본다
             guard pages[i].index == prev.index + 1,
-                  let first = pages[i].blocks.first, first.kind == .paragraph,
+                  let firstIndex = pages[i].blocks.firstIndex(where: { $0.kind != .figure }),
+                  let lastIndex = prev.blocks.lastIndex(where: { $0.kind != .figure }) else { continue }
+            let first = pages[i].blocks[firstIndex], last = prev.blocks[lastIndex]
+            guard first.kind == .paragraph,
                   !first.style.indented, first.style.alignment == .start,
-                  let last = prev.blocks.last, last.kind == .paragraph, last.style.alignment == .start,
+                  last.kind == .paragraph, last.style.alignment == .start,
                   !Self.endsSentence(last.text) else { continue }
-            pages[i].blocks[0].continuesFromPrevious = true
-            pages[i - 1].blocks[prev.blocks.count - 1].continuesToNext = true
+            pages[i].blocks[firstIndex].continuesFromPrevious = true
+            pages[i - 1].blocks[lastIndex].continuesToNext = true
         }
     }
 

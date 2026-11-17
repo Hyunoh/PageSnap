@@ -30,6 +30,14 @@ extension GrayFrame {
     }
 }
 
+extension CGImage {
+    /// 정규화 영역(좌상단 원점, 0~1)을 잘라 낸다. CGImage 자르기도 좌상단 원점 픽셀 좌표를 쓴다.
+    func cropped(to region: PageSnapCore.NormalizedRect) -> CGImage? {
+        let r = region.pixelRect(width: width, height: height)
+        return cropping(to: CGRect(x: r.x, y: r.y, width: r.width, height: r.height))
+    }
+}
+
 enum ImageIOError: LocalizedError {
     case cannotCreateDestination
     case cannotWrite(URL)

@@ -1,9 +1,17 @@
 // 앱 없이 실제 캡처로 글자 인식·재구성 결과를 확인하는 도구. scripts/ocr_check.sh가 컴파일·실행한다.
 // 앱의 TextRecognizer.swift·ImageUtils.swift와 PageSnapCore를 그대로 함께 컴파일하므로 앱과 같은 결과가 나온다.
 //
-// 사용: ocr-check <캡처 폴더> [--pages 13,14] [--cache 결과.json] [--raw] [--title 제목] [--author 저자]
-//   --cache  인식 결과를 저장·재사용 (규칙만 바꿔 재구성을 다시 볼 때 인식을 건너뛴다)
-//   --raw    재구성 전 줄 좌표·글자를 함께 출력
+// 사용: ocr-check <캡처 폴더> [--pages 13,14] [--cache 결과.json] [--raw] [--title 제목] [--author 저자] [--figures 출력 폴더]
+//   --cache    인식 결과를 저장·재사용 (규칙만 바꿔 재구성을 다시 볼 때 인식을 건너뛴다)
+//   --raw      재구성 전 줄 좌표·글자를 함께 출력 (그림 영역 안 글자 줄은 [그림 안] 표시)
+//   --figures  그림·표 영역 확인. 쪽마다 영역 수·좌표·글자 상자 밖 잉크 비율·영역 안 글자 줄 수를 한 줄씩 찍고,
+//              끝에 영역 있는/없는 쪽의 잉크 비율 분포를 요약한다. 출력 폴더에는 박스를 그린 쪽 이미지
+//              (NNNN-boxes.png: 그림 영역 빨강, 글자 상자 가는 파랑)와 영역별로 잘라 낸 NNNN-fig-K.png를 저장한다.
+//              --cache에서 읽은 쪽도 캡처 폴더의 원본 PNG로 영역을 다시 계산한다 (FigureDetector.Options를 바꿔 가며
+//              인식 없이 다시 보기 위해). 줄 높이 기준은 --pages와 상관없이 모든 쪽 글자 상자 높이의 중앙값(앱과 같음)이며
+//              사용한 값을 한 줄 찍는다. 기준값 중 일부만 실측했다 (FigureDetector.Options).
+//              --figures 없이 돌리면 앱처럼 영역 감지가 꺼져 있고, 환경변수 PAGESNAP_FIGURES=1일 때만 인식 중에 감지한다.
+import CoreGraphics
 import Foundation
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -22,8 +30,9 @@ let cachePath = option("--cache")
 let title = option("--title") ?? ""
 let author = option("--author") ?? ""
 let raw = flag("--raw")
+let figuresFolder = option("--figures")
 guard let folder = args.first else {
-    FileHandle.standardError.write("사용: ocr-check <캡처 폴더> [--pages 13,14] [--cache 결과.json] [--raw] [--title 제목] [--author 저자]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("사용: ocr-check <캡처 폴더> [--pages 13,14] [--cache 결과.json] [--raw] [--title 제목] [--author 저자] [--figures 출력 폴더]\n".data(using: .utf8)!)
     exit(2)
 }
 setvbuf(stdout, nil, _IONBF, 0)
@@ -46,16 +55,100 @@ if let cachePath, let data = try? Data(contentsOf: URL(fileURLWithPath: cachePat
     }
     FileHandle.standardError.write("\n".data(using: .utf8)!)
     print(String(format: "%d쪽 인식 %.0f초", pages.count, Date().timeIntervalSince(start)))
+    // 환경변수 PAGESNAP_FIGURES=1이고 --figures가 없을 때만 앱처럼 인식 뒤 책 전체 줄 높이로 감지한다
+    // (--figures가 있으면 아래에서 계산한다)
+    if figuresFolder == nil, TextRecognizer.figureDetectionEnabled {
+        var urls: [Int: URL] = [:]
+        for (i, file) in files.enumerated() { urls[Int(file.deletingPathExtension().lastPathComponent) ?? i + 1] = file }
+        pages = try TextRecognizer.detectFigures(in: pages, urls: urls)
+    }
     if let cachePath { try JSONEncoder().encode(pages).write(to: URL(fileURLWithPath: cachePath)) }
+}
+
+// --figures: 원본 PNG로 그림 영역을 (다시) 계산한다. 인식 결과(--cache)는 건드리지 않고 영역만 바꾼다.
+var figureResults: [Int: FigureDetector.Result] = [:]
+var bookLineHeight: Double?
+var pageImages: [Int: CGImage] = [:]
+if let figuresFolder {
+    try FileManager.default.createDirectory(at: URL(fileURLWithPath: figuresFolder), withIntermediateDirectories: true)
+    let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension.lowercased() == "png" }
+    var fileByIndex: [Int: URL] = [:]
+    for (i, file) in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).enumerated() {
+        fileByIndex[Int(file.deletingPathExtension().lastPathComponent) ?? i + 1] = file
+    }
+    // 줄 높이 기준은 --pages와 상관없이 모든 쪽의 글자 상자로 구한다 (앱과 같음)
+    bookLineHeight = TextRecognizer.bookLineHeight(pages)
+    for i in pages.indices {
+        guard let url = fileByIndex[pages[i].index] else {
+            print("⚠ \(pages[i].index)쪽 원본 PNG가 없어 그림 영역을 다시 계산하지 못했습니다")
+            continue
+        }
+        let image = try ImageCodec.readImage(at: url)
+        guard let result = TextRecognizer.figureResult(image: image, page: pages[i], lineHeight: bookLineHeight) else { continue }
+        pages[i].figures = result.regions
+        pages[i].inkRegions = result.inkRegions
+        figureResults[pages[i].index] = result
+        if pagesOption?.contains(pages[i].index) ?? true { pageImages[pages[i].index] = image }
+    }
 }
 
 let analyses = TextReconstructor().analyze(pages)
 let references = TitleCorrection.references(title: title, author: author)
+
+func percent(_ v: Double) -> String { String(format: "%.3f%%", v * 100) }
+func stats(_ values: [Double]) -> String {
+    guard !values.isEmpty else { return "쪽 없음" }
+    let s = values.sorted()
+    func pick(_ p: Double) -> Double { s[min(s.count - 1, Int((Double(s.count - 1) * p).rounded()))] }
+    return "\(s.count)쪽 · 최소 \(percent(s[0])) · 중앙값 \(percent(pick(0.5))) · 90% \(percent(pick(0.9))) · 최대 \(percent(s[s.count - 1]))"
+}
+
+if let figuresFolder {
+    print("\n=== 그림 영역 (\(figuresFolder))")
+    if let h = bookLineHeight, let any = figureResults.values.first {
+        print(String(format: "줄 높이 기준(책 전체 글자 상자 높이 중앙값): %.4f (프레임 %.1fpx)", h, any.lineHeight))
+    } else {
+        print("줄 높이 기준: 글자 상자가 없어 쪽마다 기본값")
+    }
+    var withRegions: [Double] = [], withoutRegions: [Double] = []
+    var regionPages = 0, shown = 0
+    for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.index) ?? true {
+        guard let result = figureResults[page.index] else { continue }
+        shown += 1
+        var line = String(format: "%4d쪽  영역 %d개  글자 상자 밖 잉크 %@  영역 안 글자 %d줄", page.index, result.regions.count,
+                          percent(result.residualInkRatio), analysis.figureTextLineCount)
+        for (k, r) in result.regions.enumerated() {
+            line += String(format: "\n        #%d x=%.3f y=%.3f w=%.3f h=%.3f", k + 1, r.x, r.y, r.width, r.height)
+        }
+        print(line)
+        if result.regions.isEmpty { withoutRegions.append(result.residualInkRatio) } else {
+            withRegions.append(result.residualInkRatio)
+            regionPages += 1
+        }
+        if let image = pageImages[page.index] {
+            let base = URL(fileURLWithPath: figuresFolder)
+            let boxes = drawBoxes(on: image, lines: page.lines.map(\.box), regions: result.regions)
+            try ImageCodec.writePNG(boxes, to: base.appendingPathComponent(String(format: "%04d-boxes.png", page.index)))
+            for (k, r) in result.regions.enumerated() {
+                if let crop = image.cropped(to: r) {
+                    try ImageCodec.writePNG(crop, to: base.appendingPathComponent(String(format: "%04d-fig-%d.png", page.index, k + 1)))
+                }
+            }
+        }
+    }
+    print("\n요약: 영역 있는 쪽 \(regionPages)/\(shown)")
+    print("  글자 상자 밖 잉크 비율 — 영역 없는 쪽: " + stats(withoutRegions))
+    print("  글자 상자 밖 잉크 비율 — 영역 있는 쪽: " + stats(withRegions))
+}
+
 for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.index) ?? true {
     print("\n=== \(page.index)쪽" + (analysis.imageSuggestion.map { "  ⚠ \($0)" } ?? ""))
     if raw {
         for l in page.lines {
-            print(String(format: "  y=%.3f x=%.3f w=%.3f h=%.4f %@ ", l.box.y, l.box.x, l.box.width, l.box.height, l.color?.hex ?? "-") + l.text)
+            let inFigure = page.figures.contains { $0.containsCenter(of: l.box) }
+            print(String(format: "  y=%.3f x=%.3f w=%.3f h=%.4f %@ ", l.box.y, l.box.x, l.box.width, l.box.height, l.color?.hex ?? "-")
+                  + (inFigure ? "[그림 안] " : "") + l.text)
         }
         print("  ---")
     }
@@ -68,10 +161,32 @@ for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.in
         if s.size != .normal { tags.append("\(s.size)") }
         if let c = s.color { tags.append(c.hex) }
         if s.inset > 0 { tags.append(String(format: "여백%.0f%%", s.inset * 100)) }
+        if let r = b.region {
+            print(String(format: "  [figure x=%.3f y=%.3f w=%.3f h=%.3f]", r.x, r.y, r.width, r.height))
+            continue
+        }
         let text = TitleCorrection.correct(b.text, references: references).replacingOccurrences(of: "\n", with: "⏎")
         print("  [\(tags.joined(separator: " "))] \(text)")
     }
 }
 let doc = BookDocument.assemble(title: title.isEmpty ? "확인" : title, author: author, pages: analyses,
                                 imagePages: Set(analyses.filter(\.suggestsImage).map(\.index)))
-print("\n목차: " + doc.chapters().map(\.title).joined(separator: " · "))
+print("\n그림 \(doc.figureCount)개 · 목차: " + doc.chapters().map(\.title).joined(separator: " · "))
+
+/// 쪽 이미지에 글자 상자(가는 파랑)와 그림 영역(빨강)을 그린다.
+func drawBoxes(on image: CGImage, lines: [NormalizedRect], regions: [NormalizedRect]) -> CGImage {
+    let w = image.width, h = image.height
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return image }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    func rect(_ r: NormalizedRect) -> CGRect {  // 좌상단 원점 → CGContext의 좌하단 원점
+        CGRect(x: r.x * Double(w), y: (1 - r.maxY) * Double(h), width: r.width * Double(w), height: r.height * Double(h))
+    }
+    ctx.setStrokeColor(CGColor(red: 0, green: 0.3, blue: 1, alpha: 0.9))
+    ctx.setLineWidth(max(1, Double(w) / 1000))
+    for l in lines { ctx.stroke(rect(l)) }
+    ctx.setStrokeColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    ctx.setLineWidth(max(3, Double(w) / 300))
+    for r in regions { ctx.stroke(rect(r)) }
+    return ctx.makeImage() ?? image
+}

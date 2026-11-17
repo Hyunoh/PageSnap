@@ -44,12 +44,35 @@ public struct OCRPage: Codable, Hashable, Sendable {
     /// 원본 이미지 크기. 가로·세로 정규화 좌표를 같은 단위로 비교할 때 쓴다.
     public var pixelWidth: Int
     public var pixelHeight: Int
+    /// 그림·도식·표·그래프 영역 (위→아래). 예전에 저장한 인식 결과에는 없다.
+    public var figures: [NormalizedRect]
+    /// 그림 영역 감지가 돌았을 때만: 글자 상자를 지운 뒤 낮은 기준으로 본 잉크 덩어리 (그림 영역 안 것 포함).
+    /// 감지를 안 돌렸으면 nil. 큰 빈 공간에 잉크가 전혀 없는지(정말 빈 여백인지) 판정하는 데 쓴다.
+    public var inkRegions: [NormalizedRect]?
 
-    public init(index: Int, lines: [OCRLine], pixelWidth: Int, pixelHeight: Int) {
+    public init(index: Int, lines: [OCRLine], pixelWidth: Int, pixelHeight: Int, figures: [NormalizedRect] = [],
+                inkRegions: [NormalizedRect]? = nil) {
         self.index = index
         self.lines = lines
         self.pixelWidth = max(1, pixelWidth)
         self.pixelHeight = max(1, pixelHeight)
+        self.figures = figures
+        self.inkRegions = inkRegions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case index, lines, pixelWidth, pixelHeight, figures, inkRegions
+    }
+
+    /// `figures` 키가 없는 예전 `--cache` JSON도 읽는다.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decode(Int.self, forKey: .index)
+        lines = try c.decode([OCRLine].self, forKey: .lines)
+        pixelWidth = try c.decode(Int.self, forKey: .pixelWidth)
+        pixelHeight = try c.decode(Int.self, forKey: .pixelHeight)
+        figures = try c.decodeIfPresent([NormalizedRect].self, forKey: .figures) ?? []
+        inkRegions = try c.decodeIfPresent([NormalizedRect].self, forKey: .inkRegions)
     }
 
     /// 세로 길이 1을 가로 정규화 단위로 바꾸는 비율 (높이 / 너비).

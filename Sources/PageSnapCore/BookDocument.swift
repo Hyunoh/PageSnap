@@ -10,6 +10,8 @@ public enum BookBlockKind: String, Sendable, Equatable {
     case listItem
     /// 쪽 전체를 이미지로 넣는다.
     case image
+    /// 쪽의 그림·표 영역만 잘라 넣는다 (`BookBlock.region`).
+    case figure
 
     init(_ kind: PageBlockKind) {
         switch kind {
@@ -20,7 +22,19 @@ public enum BookBlockKind: String, Sendable, Equatable {
         case .scene: self = .scene
         case .footnote: self = .footnote
         case .listItem: self = .listItem
+        case .figure: self = .figure
         }
+    }
+}
+
+/// 책 속 그림 하나를 가리키는 키: 캡처 번호 + 그 쪽 안에서의 순번(1부터).
+public struct FigureKey: Hashable, Sendable {
+    public var page: Int
+    public var index: Int
+
+    public init(page: Int, index: Int) {
+        self.page = page
+        self.index = index
     }
 }
 
@@ -32,14 +46,23 @@ public struct BookBlock: Sendable, Equatable {
     public var style: BlockStyle
     /// 제목 단계: 2 = 장, 3 = 절
     public var headingLevel: Int
+    /// 그림 블록의 원본 영역 (좌상단 원점, 0~1)
+    public var region: NormalizedRect?
+    /// 그림 블록의 쪽 안 순번 (1부터). 그림이 아니면 0.
+    public var figureIndex: Int
 
-    public init(kind: BookBlockKind, text: String, page: Int, style: BlockStyle = .plain, headingLevel: Int = 2) {
+    public init(kind: BookBlockKind, text: String, page: Int, style: BlockStyle = .plain, headingLevel: Int = 2,
+                region: NormalizedRect? = nil, figureIndex: Int = 0) {
         self.kind = kind
         self.text = text
         self.page = page
         self.style = style
         self.headingLevel = headingLevel
+        self.region = region
+        self.figureIndex = figureIndex
     }
+
+    public var figureKey: FigureKey? { kind == .figure ? FigureKey(page: page, index: figureIndex) : nil }
 }
 
 public struct BookChapter: Sendable, Equatable {
@@ -72,10 +95,18 @@ public struct BookDocument: Sendable, Equatable {
                 blocks.append(BookBlock(kind: .image, text: "", page: page.index))
                 continue
             }
+            var figureNumber = 0
             for block in page.blocks {
-                // 쪽 경계에서 끊긴 문단은 앞 문단에 이어 붙이고, 앞 문단의 편집 효과를 유지한다
-                if block.kind == .paragraph, block.continuesFromPrevious, let last = blocks.last, last.kind == .paragraph {
-                    blocks[blocks.count - 1].text = TextReconstructor.join(last.text, TitleCorrection.correct(block.text, references: references))
+                if block.kind == .figure {
+                    figureNumber += 1
+                    blocks.append(BookBlock(kind: .figure, text: "", page: page.index, region: block.region, figureIndex: figureNumber))
+                    continue
+                }
+                // 쪽 경계에서 끊긴 문단은 앞 문단에 이어 붙이고, 앞 문단의 편집 효과를 유지한다.
+                // 바로 앞이 그림이면 그림을 건너뛰어 그 앞의 문단에 붙인다 (그림은 문단 뒤에 남는다)
+                if block.kind == .paragraph, block.continuesFromPrevious,
+                   let at = blocks.lastIndex(where: { $0.kind != .figure }), blocks[at].kind == .paragraph {
+                    blocks[at].text = TextReconstructor.join(blocks[at].text, TitleCorrection.correct(block.text, references: references))
                     continue
                 }
                 blocks.append(BookBlock(kind: BookBlockKind(block.kind), text: TitleCorrection.correct(block.text, references: references),
@@ -88,6 +119,8 @@ public struct BookDocument: Sendable, Equatable {
 
     public var headingCount: Int { blocks.filter { $0.kind == .heading }.count }
     public var paragraphCount: Int { blocks.filter { $0.kind == .paragraph }.count }
+    /// 잘라 넣을 그림·표 영역 수
+    public var figureCount: Int { blocks.filter { $0.kind == .figure }.count }
 
     /// 여러 줄 제목을 목차용 한 줄로 (줄바꿈·연 구분 → 공백 하나).
     public static func oneLine(_ text: String) -> String {

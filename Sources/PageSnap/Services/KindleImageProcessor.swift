@@ -29,6 +29,19 @@ enum KindleImageProcessor {
         return Output(image: final, jpeg: jpeg)
     }
 
+    /// 쪽에서 잘라 낸 그림 하나를 다듬는다. 쪽 이미지와 달리 여백을 자르지 않고, 확대하지 않는다.
+    /// 기기 화면(`profile.width`×`profile.height`)보다 클 때만 비율을 유지해 줄인다.
+    static func processFigure(_ source: CGImage, profile: KindleProfile, jpegQuality: Double = 0.8) throws -> Output {
+        let fits = source.width <= profile.width && source.height <= profile.height
+        let size = fits ? (width: source.width, height: source.height)
+            : profile.fittedSize(width: source.width, height: source.height)
+        let resized = try render(source, width: size.width, height: size.height, color: profile.isColor)
+        let sharpened = sharpen(resized) ?? resized
+        let final = profile.isColor ? sharpened : (grayWithLevels(sharpened) ?? sharpened)
+        let jpeg = try ImageCodec.jpegData(final, quality: jpegQuality)
+        return Output(image: final, jpeg: jpeg)
+    }
+
     /// 여백(배경색) 부분을 잘라 낸다. 감지에 실패하면 원본 그대로.
     static func cropToContent(_ source: CGImage) -> CGImage {
         guard let small = GrayFrame(cgImage: source, maxWidth: 400),

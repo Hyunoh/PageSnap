@@ -478,7 +478,7 @@ final class CaptureSession {
         guard let store else { throw PDFBuildError.noPages }
         var frames: [Int: URL] = [:]
         for (i, url) in store.frames.enumerated() { frames[i + 1] = url }
-        let imageCount = Set(document.blocks.filter { $0.kind == .image }.map(\.page)).count + 1
+        let imageCount = Set(document.blocks.filter { $0.kind == .image }.map(\.page)).count + document.figureCount + 1
         return try await runExport(label: "EPUB 만드는 중", total: imageCount + 1, format: .textEPUB) { progress in
             let (output, _) = try Self.outputURL(folder: folder, fileName: fileName, format: .textEPUB)
             _ = try await EPUBExporter.export(document: document, frames: frames, coverPage: coverPage,

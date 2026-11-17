@@ -23,8 +23,43 @@ enum TextRecognizer {
             let second = try readLines(image: original, margin: 0, original: original)
             lines = arbitrate(lines, with: second, image: padded)
         }
+        // 그림 영역은 여기서 찾지 않는다: 줄 높이 기준을 책 전체로 잡으려면 모든 쪽 인식이 끝나야 한다 (`detectFigures`)
         return OCRPage(index: index, lines: lines.map(\.ocrLine), pixelWidth: original.width, pixelHeight: original.height)
     }
+
+    /// 그림 영역 감지 (기본 꺼짐: 일부 값만 실측했고 표본이 7쪽뿐이라 오탐 0이 확정될 때까지 환경변수 PAGESNAP_FIGURES=1일 때만 켠다)
+    static var figureDetectionEnabled: Bool { ProcessInfo.processInfo.environment["PAGESNAP_FIGURES"] == "1" }
+
+    /// 책 전체 글자 줄 상자 높이의 중앙값 (쪽 높이 대비 비율). 줄이 하나도 없으면 nil.
+    /// 쪽마다 구하면 그림 속 작은 글자 때문에 30~41px로 흔들려 같은 간격이 쪽마다 다르게 판정된다.
+    static func bookLineHeight(_ pages: [OCRPage]) -> Double? {
+        let heights = pages.flatMap { $0.lines.map(\.box.height) }.filter { $0 > 0 }.sorted()
+        return heights.isEmpty ? nil : heights[heights.count / 2]
+    }
+
+    /// 쪽 하나의 그림 영역 감지 (도구도 같은 함수를 쓴다).
+    static func figureResult(image: CGImage, page: OCRPage, lineHeight: Double?) -> FigureDetector.Result? {
+        guard let frame = GrayFrame(cgImage: image, maxWidth: figureFrameWidth) else { return nil }
+        return FigureDetector.analyze(frame: frame, lines: page.lines.map(\.box), lineHeight: lineHeight)
+    }
+
+    /// 모든 쪽 인식이 끝난 뒤, 책 전체 줄 높이를 기준으로 쪽마다 그림 영역과 낮은 기준 잉크 덩어리를 채운다.
+    /// 원본 PNG를 다시 읽는다. 쪽마다 취소를 확인한다.
+    static func detectFigures(in pages: [OCRPage], urls: [Int: URL]) throws -> [OCRPage] {
+        let lineHeight = bookLineHeight(pages)
+        return try pages.map { page in
+            try Task.checkCancellation()
+            guard let url = urls[page.index], let image = try? ImageCodec.readImage(at: url),
+                  let result = figureResult(image: image, page: page, lineHeight: lineHeight) else { return page }
+            var p = page
+            p.figures = result.regions
+            p.inkRegions = result.inkRegions
+            return p
+        }
+    }
+
+    /// 그림 영역을 찾을 때 쓰는 줄인 프레임의 폭 (도구의 --figures도 같은 값을 쓴다)
+    static let figureFrameWidth = 1000
 
     /// 두 번 읽기 (진단용으로 환경변수 PAGESNAP_NO_ARBITRATION=1이면 끈다)
     static var arbitrationEnabled: Bool { ProcessInfo.processInfo.environment["PAGESNAP_NO_ARBITRATION"] == nil }
@@ -363,7 +398,10 @@ enum TextRecognizer {
                     next += 1
                 }
             }
-            return results.sorted { $0.index < $1.index }
+            let sorted = results.sorted { $0.index < $1.index }
+            // 기준값 실측이 끝날 때까지 기본 꺼짐 (PAGESNAP_FIGURES=1일 때만)
+            guard figureDetectionEnabled else { return sorted }
+            return try detectFigures(in: sorted, urls: Dictionary(uniqueKeysWithValues: items.map { ($0.index, $0.url) }))
         }
     }
 }

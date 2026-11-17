@@ -65,7 +65,7 @@ struct OCRPreviewView: View {
                     .help("글자가 하나도 인식되지 않은 쪽(로딩 화면, 빈 쪽 등)을 EPUB에서 뺍니다")
             }
             let doc = review.document
-            Text("\(review.pages.count)쪽 · 문단 \(doc.paragraphCount) · 제목 \(doc.headingCount) · ⚠ \(review.suggestedCount)쪽 · 이미지 \(review.imagePages.subtracting(review.excludedPages).count)쪽 · 빠짐 \(review.excludedPages.count)쪽")
+            Text("\(review.pages.count)쪽 · 문단 \(doc.paragraphCount) · 제목 \(doc.headingCount) · 그림 \(doc.figureCount) · ⚠ \(review.suggestedCount)쪽 · 이미지 \(review.imagePages.subtracting(review.excludedPages).count)쪽 · 빠짐 \(review.excludedPages.count)쪽")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -97,8 +97,14 @@ struct OCRPreviewView: View {
                         Text("빠짐").font(.caption2).foregroundStyle(.red)
                     } else if review.isImage(page.index) {
                         Text("이미지").font(.caption2).foregroundStyle(.secondary)
-                    } else if page.suggestsImage {
-                        Text("⚠").font(.caption).foregroundStyle(.orange)
+                    } else {
+                        if !page.figures.isEmpty {
+                            Text("▣\(page.figures.count)").font(.caption2).foregroundStyle(.blue)
+                                .help("본문 사이에 잘라 넣을 그림·표 \(page.figures.count)개")
+                        }
+                        if page.suggestsImage {
+                            Text("⚠").font(.caption).foregroundStyle(.orange)
+                        }
                     }
                 }
                 .tag(page.index)
@@ -123,6 +129,7 @@ struct OCRPreviewView: View {
                     Image(nsImage: original)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                        .overlay { figureBoxes }
                 } else {
                     ProgressView()
                 }
@@ -137,6 +144,23 @@ struct OCRPreviewView: View {
         }
         .padding(14)
         .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    /// 찾은 그림 영역을 원본 위에 박스로 겹쳐 그린다 (쪽을 이미지로 넣거나 뺀 경우는 쓰이지 않으므로 그리지 않는다).
+    @ViewBuilder
+    private var figureBoxes: some View {
+        if let page = review.selected, !review.isImage(page.index), !review.isExcluded(page.index), !page.figures.isEmpty {
+            GeometryReader { geo in
+                ForEach(Array(page.figures.enumerated()), id: \.offset) { _, f in
+                    Rectangle()
+                        .strokeBorder(Color.red, lineWidth: 2)
+                        .background(Color.red.opacity(0.08))
+                        .frame(width: f.width * geo.size.width, height: f.height * geo.size.height)
+                        .offset(x: f.x * geo.size.width, y: f.y * geo.size.height)
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private var textPane: some View {
@@ -166,7 +190,8 @@ struct OCRPreviewView: View {
                         .padding(20)
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(.secondary))
                     } else {
-                        PageTextView(page: page, references: TitleCorrection.references(title: review.title, author: review.author))
+                        PageTextView(page: page, original: original,
+                                     references: TitleCorrection.references(title: review.title, author: review.author))
                     }
                 }
                 .padding(18)
@@ -244,6 +269,8 @@ struct OCRPreviewView: View {
 /// 한 쪽의 재구성 결과: 지운 줄은 취소선, 감지한 편집 효과(인용문·정렬·빈 줄·각주 등)는 태그와 모양으로 보여 준다.
 private struct PageTextView: View {
     let page: PageAnalysis
+    /// 원본 쪽 썸네일 (그림 블록 자리에 잘라 보여 준다)
+    var original: NSImage?
     /// 제목·저자 (잘못 읽힌 글자를 바로잡아 EPUB과 같게 보여 준다)
     var references: [String] = []
 
@@ -257,7 +284,9 @@ private struct PageTextView: View {
             }
             ForEach(Array(page.blocks.enumerated()), id: \.offset) { _, block in
                 let fixed = corrected(block)
-                BlockPreview(block: fixed, correctedFromTitle: fixed.text != block.text)
+                BlockPreview(block: fixed, correctedFromTitle: fixed.text != block.text,
+                             figureImage: block.region.flatMap { crop(original, $0) },
+                             figureTextLines: block.region.map { r in page.lines.filter { $0.role.isFigureText && r.containsCenter(of: $0.box) }.count } ?? 0)
             }
             ForEach(Array(removedBottom.enumerated()), id: \.offset) { _, line in
                 removed(line)
@@ -266,6 +295,13 @@ private struct PageTextView: View {
                 Text("인식된 글자가 없습니다.").foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// 원본 썸네일에서 그림 영역만 잘라 낸다.
+    private func crop(_ image: NSImage?, _ region: PageSnapCore.NormalizedRect) -> NSImage? {
+        guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let part = cg.cropped(to: region) else { return nil }
+        return NSImage(cgImage: part, size: NSSize(width: part.width, height: part.height))
     }
 
     private func corrected(_ block: PageBlock) -> PageBlock {
@@ -286,6 +322,10 @@ private struct PageTextView: View {
 private struct BlockPreview: View {
     let block: PageBlock
     var correctedFromTitle = false
+    /// 그림 블록: 원본에서 잘라 낸 조각 (아직 못 읽었으면 nil)
+    var figureImage: NSImage?
+    /// 그림 블록: 영역 안에 들어 본문에서 빠진 글자 줄 수
+    var figureTextLines = 0
 
     var body: some View {
         VStack(alignment: horizontal, spacing: 3) {
@@ -322,6 +362,23 @@ private struct BlockPreview: View {
                 Divider().frame(width: 80)
                 text(block.text, font: .system(size: 11.5, design: .serif))
             }
+        case .figure:
+            VStack(alignment: .leading, spacing: 3) {
+                if let figureImage {
+                    Image(nsImage: figureImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxHeight: 320, alignment: .leading)
+                        .overlay(Rectangle().strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1))
+                } else {
+                    Rectangle().fill(Color.secondary.opacity(0.12)).frame(height: 80)
+                }
+                if figureTextLines > 0 {
+                    Text("영역 안 글자 \(figureTextLines)줄은 본문에서 빠지고 그림에만 남습니다")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
         case .listItem, .paragraph:
             text((block.style.indented ? "\u{3000}" : "") + block.text, font: .system(size: bodySize, design: .serif))
         }
@@ -354,6 +411,7 @@ private struct BlockPreview: View {
         case .scene: t.append("장면 전환")
         case .footnote: t.append("각주")
         case .listItem: t.append("목록")
+        case .figure: t.append("그림")
         case .paragraph: break
         }
         if block.continuesFromPrevious { t.append("↩ 앞 쪽에서 이어짐") }
