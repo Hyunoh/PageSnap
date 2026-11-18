@@ -251,11 +251,44 @@ UserDefaults에 JSON으로 저장한다.
 5. 새 문단 조건: 빈 공간 > g + 0.6h, 들여쓰기 > 0.7em(가로 단위로 환산), 또는 앞 줄이 오른쪽 12% 이상 짧고 종결부호로 끝남
 6. 줄 합치기: 공백으로 연결, 영문 소문자 앞의 하이픈 줄바꿈은 하이픈 제거
 7. 쪽 경계: 다음 쪽 첫 문단이 들여쓰기 없이 시작하고 앞 쪽 마지막 문단이 종결부호로 끝나지 않으면 이어 붙임
-8. 이미지 권장: 글자 없음, 40자 미만, 평균 신뢰도 0.5 미만, 또는 줄 사이 빈 공간이 쪽 높이의 30% 초과(그림)
+8. 이미지 권장: 글자 없음, 40자 미만, 평균 신뢰도 0.5 미만, 또는 줄 사이 빈 공간이 쪽 높이의 30% 초과(그림). 빈 공간 권고는 그 띠에 실제 잉크가 있을 때만 낸다. 그림 영역을 찾은 쪽은 글자 수 권고를 내지 않는다(10절)
 
 ### 9.3 상태 전이 변경
 - `exporting(FinishReason)`: 내보내기·글자 인식 중. 성공·실패 모두 같은 `finished(reason)`로 복귀
 - `close`: `finished → idle` (임시 캡처 삭제), `importPDF`: `idle → finished(.imported)`
 
 ### 9.4 EPUB 구성
-`mimetype`(무압축, 첫 항목) · `META-INF/container.xml` · `OEBPS/content.opf`(EPUB 3, `dc:language ko`, `dcterms:modified`, `cover-image` + EPUB 2식 `meta name="cover"`) · `nav.xhtml` · `toc.ncx` · `cover.xhtml` · `chapter-NNN.xhtml`(제목마다, 제목이 없으면 30쪽 단위) · `style.css` · `images/page-NNNN.jpg`. 첫 블록이 표지 쪽 이미지면 본문에서는 빼고 표지로만 쓴다.
+`mimetype`(무압축, 첫 항목) · `META-INF/container.xml` · `OEBPS/content.opf`(EPUB 3, `dc:language ko`, `dcterms:modified`, `cover-image` + EPUB 2식 `meta name="cover"`) · `nav.xhtml` · `toc.ncx` · `cover.xhtml` · `chapter-NNN.xhtml`(제목마다, 제목이 없으면 30쪽 단위) · `style.css` · `images/page-NNNN.jpg` · `images/fig-NNNN-K.jpg`(그림 영역, 10절). 첫 블록이 표지 쪽 이미지면 본문에서는 빼고 표지로만 쓴다.
+
+## 10. v3: 그림·표 영역 잘라 넣기 설계 (실험 기능, 기본 꺼짐)
+
+### 10.1 모듈
+| 위치 | 파일 | 역할 |
+|---|---|---|
+| Core | `FigureDetector.swift` | 회색 프레임 + 글자 줄 상자 → 그림 영역(`NormalizedRect`), 글자 상자 밖 잉크 비율, 빈 공간 판정용 옅은 잉크 영역 |
+| Core | `FigureCaptions.swift` | 그림에 붙은 작은 글자로 영역 넓히기, 책 전체 줄 높이 |
+| Core | `OCRModel.swift` | `OCRPage.figures`, `OCRPage.inkRegions` (없으면 `decodeIfPresent`로 빈 값) |
+| Core | `TextReconstructor.swift` | `LineRole.figureText`, `PageBlockKind.figure`, `PageBlock.region`, `PageAnalysis.figures` |
+| Core | `BookDocument.swift`, `EPUBBuilder.swift` | `BookBlockKind.figure`, `FigureKey`, `<div class="figure"><img/></div>` |
+| App | `Services/TextRecognizer.swift` | 감지를 켰을 때만 모든 쪽 인식 뒤 `detectFigures`(1000px 폭 프레임, 책 전체 줄 높이) |
+| App | `Services/EPUBExporter.swift`, `KindleImageProcessor.processFigure` | 원본에서 잘라 확대 없이 화면 크기까지만 줄이고 흑백·선명도 보정 |
+| App | `Views/OCRPreviewView.swift` | 빨간 박스, 그림 조각과 태그, 쪽 목록 `▣N` |
+| 도구 | `Tools/ocr-check` `--figures <폴더>` | 영역 표, 박스 이미지, 조각 저장 |
+
+### 10.2 감지 (`FigureDetector`)
+길이는 모두 책 전체 글자 상자 높이 중앙값(줄 높이) 배수다.
+1. 배경 = 테두리 중앙값. 밝기 차 26 초과를 잉크로 본다.
+2. 글자 줄 상자를 0.25줄 넓혀 지운다.
+3. 남은 잉크를 셀 격자 연결 요소로 묶고(0.3줄 간격), 0.3줄보다 작은 잔여물은 버린다.
+4. 2.0줄 안의 덩어리를 한 영역으로 합친다.
+5. 짧은 변 2.0줄 미만, 긴 변 2.0줄 미만, 쪽 넓이 80% 초과 영역은 버린다. 둘레 0.4줄 여백.
+6. 중심이 영역 안인 글자 줄은 그림 글자.
+
+### 10.3 재구성
+1. **캡션 넓히기**: 크기 = min(상자 높이, 상자 너비의 쪽 높이 환산) ÷ 줄 높이. 크기 ≤ 0.85이고 그림과 간격 ≤ 2.5줄(가로로 겹치면 세로 간격, 세로로 겹치면 가로 간격)인 줄을 가장 가까운 것부터 하나씩 넣고 넓어진 영역으로 다시 본다. 쪽 번호·머리글(`marginRole`)은 넣지 않고, 넣으면 크기 0.85 초과 줄이나 보호 줄의 중심이 새로 덮이는 흡수는 거절한다.
+2. 그림 글자는 조각을 합치기 전에 갈라 `figureText`로 둔다. 본문 글자 수·책 전체 기준값에서 빠진다.
+3. 그림 블록은 세로 위치대로 블록 사이에 넣는다. `gapBefore`는 사이에 낀 그림 높이를 뺀 값이다.
+4. 그림이 낀 두 줄은 앞 줄이 꽉 차고(`rightGap < 0.04`) 문장이 안 끝났을 때만 같은 문단으로 잇는다. 그림 바로 뒤 블록에는 빈 줄 표시를 넣지 않는다.
+5. 쪽 경계 잇기와 책 문단 잇기는 그림 블록을 건너뛰어 본다.
+6. 그림을 찾은 쪽은 "글자 없음"·"40자 미만" 권고를 내지 않고, 본문이 하나도 없으면 신뢰도 권고도 건너뛴다.
+
