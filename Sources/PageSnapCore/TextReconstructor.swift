@@ -118,6 +118,16 @@ public struct TextReconstructor: Sendable {
         public var minConfidence = 0.5
         /// 줄 사이 빈 공간이 쪽 높이의 이 비율을 넘으면 그림이 있다고 본다
         public var figureGap = 0.3
+        /// 그림 영역에 딸린 캡션으로 볼 글씨 크기의 상한 (책 줄 높이 배수; 상자 높이와 쪽 높이 단위 너비 중 작은 쪽).
+        /// 실측: session-20261117-080955 5·7·18·22쪽의 캡션(출처 줄, 그래프 축 아래 단계 이름, 회전된 표 출처)은 0.56~0.78.
+        /// 긴 본문 줄은 1.00~1.22지만 "손자:" 같은 짧은 본문 토막은 0.78~0.89(14·15쪽)라 크기만으로는 캡션과 갈리지 않는다.
+        /// 그래서 흡수로 넓어진 영역이 캡션이 될 수 없는 줄(큰 글씨·지운 줄)의 중심을 덮으면 그 흡수는 거절한다 (`FigureCaptions.extend`).
+        public var captionMaxSize = 0.85
+        /// 캡션으로 볼 영역과의 간격 상한 (책 줄 높이 배수). 흡수하면 영역이 넓어지므로 단계 이름 뒤 출처 줄까지 이어서 잰다.
+        /// 실측: 필요한 최댓값은 2.0(5쪽 축 이름들을 흡수한 뒤 출처 줄)이고 2.5는 거기에 둔 여유다. 위쪽 한계는 이 캡처로
+        /// 검증되지 않았다 (18쪽 쪽 번호·머리글 3.01은 어차피 지운 줄이라 제외되고, 간격 6.0까지 올려도 결과가 같았다 —
+        /// 그림에서 5줄 안에 보호되지 않은 작은 글씨가 없다). 머리글·꼬리글·쪽 번호는 간격과 상관없이 따로 제외한다.
+        public var captionMaxGap = 2.5
 
         public init() {}
     }
@@ -130,7 +140,8 @@ public struct TextReconstructor: Sendable {
 
     // MARK: - 분석
 
-    public func analyze(_ pages: [OCRPage]) -> [PageAnalysis] {
+    public func analyze(_ input: [OCRPage]) -> [PageAnalysis] {
+        let pages = extendFigureRegions(input)
         // 그림 영역 안 글자 줄은 조각 합치기 전에 갈라 둔다. 밖의 줄만 지금 파이프라인을 탄다.
         let splits = pages.map { Self.splitFigureLines($0) }
         let outside = splits.map(\.outside)
@@ -162,6 +173,31 @@ public struct TextReconstructor: Sendable {
     }
 
     // MARK: 그림 영역 안 줄
+
+    /// 그림 영역을 캡션(영역에 붙은 작은 글씨)까지 넓힌다. 넓어진 영역이 이후 모든 곳(그림 블록, EPUB 잘라내기,
+    /// 미리보기, 검증 도구)의 유일한 기준이다. 머리글·꼬리글 판정이 필요해서(쪽 번호를 끌어들이면 안 된다) 역할을 가리는
+    /// 이 재구성기에서 하고, 그림이 없는 책은 입력을 그대로 돌려준다.
+    func extendFigureRegions(_ pages: [OCRPage]) -> [OCRPage] {
+        guard pages.contains(where: { !$0.figures.isEmpty }),
+              let lineHeight = FigureCaptions.bookLineHeight(pages) else { return pages }
+        // 머리글 후보는 원래 영역 밖의 줄로 센다 (넓히기 전 상태의 `analyze`와 같은 기준)
+        let outside = pages.map { Self.splitFigureLines($0).outside }
+        let repeatedKeys = repeatedMarginKeys(outside.map { page in
+            var p = page
+            p.lines = Self.mergeFragments(page.lines)
+            return p
+        })
+        return pages.map { page in
+            guard !page.figures.isEmpty else { return page }
+            let protected = Set(page.lines.indices.filter { marginRole(page.lines[$0], repeatedKeys: repeatedKeys) != nil })
+            let extended = FigureCaptions.extend(page: page, lineHeight: lineHeight, protected: protected,
+                                                 maxSize: options.captionMaxSize, maxGap: options.captionMaxGap)
+            guard !extended.absorbed.isEmpty else { return page }
+            var p = page
+            p.figures = extended.figures
+            return p
+        }
+    }
 
     /// 줄 상자 중심이 그림 영역 안이면 안, 아니면 밖. 그림 영역이 없으면 쪽을 그대로 돌려준다.
     static func splitFigureLines(_ page: OCRPage) -> (outside: OCRPage, inside: [AnalyzedLine]) {
@@ -571,7 +607,7 @@ public struct TextReconstructor: Sendable {
             charCount: charCount,
             meanConfidence: meanConfidence,
             imageSuggestion: imageSuggestion(content: contentLines, charCount: charCount, confidence: meanConfidence,
-                                             largestGap: largestGap,
+                                             largestGap: largestGap, hasFigure: !figures.isEmpty,
                                              emptyGap: isEmptyBand(gapBand, inkRegions: page.inkRegions, lineHeight: metrics.lineHeight))
         )
     }
@@ -760,10 +796,14 @@ public struct TextReconstructor: Sendable {
     }
 
     private func imageSuggestion(content: [AnalyzedLine], charCount: Int, confidence: Double, largestGap: Double,
-                                 emptyGap: Bool = false) -> String? {
-        if content.isEmpty { return "인식된 글자 없음" }
-        if charCount < options.minChars { return "글자 \(charCount)자 · 표지나 그림 쪽으로 보임" }
-        if confidence < options.minConfidence {
+                                 hasFigure: Bool = false, emptyGap: Bool = false) -> String? {
+        // 그림 영역을 찾은 쪽은 글자가 적은 게 정상이다 (그림 안 글자는 본문에서 빠진다). 그림 블록으로 나가므로 이 둘은 권하지 않는다.
+        if !hasFigure {
+            if content.isEmpty { return "인식된 글자 없음" }
+            if charCount < options.minChars { return "글자 \(charCount)자 · 표지나 그림 쪽으로 보임" }
+        }
+        // 그림만 있고 본문 글자가 하나도 없는 쪽은 신뢰도를 잴 글자가 없다 (평균이 0으로 나와 낮다고 오판하지 않게)
+        if confidence < options.minConfidence, !(hasFigure && content.isEmpty) {
             return "인식 신뢰도 낮음 (\(String(format: "%.2f", confidence)))"
         }
         // 큰 빈 공간이 정말 빈 여백이면(예: 장 제목 아래 흰 공간) 그림이 아니다

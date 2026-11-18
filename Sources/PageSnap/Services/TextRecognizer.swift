@@ -33,8 +33,7 @@ enum TextRecognizer {
     /// 책 전체 글자 줄 상자 높이의 중앙값 (쪽 높이 대비 비율). 줄이 하나도 없으면 nil.
     /// 쪽마다 구하면 그림 속 작은 글자 때문에 30~41px로 흔들려 같은 간격이 쪽마다 다르게 판정된다.
     static func bookLineHeight(_ pages: [OCRPage]) -> Double? {
-        let heights = pages.flatMap { $0.lines.map(\.box.height) }.filter { $0 > 0 }.sorted()
-        return heights.isEmpty ? nil : heights[heights.count / 2]
+        FigureCaptions.bookLineHeight(pages)
     }
 
     /// 쪽 하나의 그림 영역 감지 (도구도 같은 함수를 쓴다).

@@ -116,21 +116,23 @@ if let figuresFolder {
     for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.index) ?? true {
         guard let result = figureResults[page.index] else { continue }
         shown += 1
-        var line = String(format: "%4d쪽  영역 %d개  글자 상자 밖 잉크 %@  영역 안 글자 %d줄", page.index, result.regions.count,
+        // 감지 결과에 캡션을 더해 넓힌 영역(재구성기의 `analysis.figures`)이 앱·EPUB과 같은 유일한 기준이다
+        let regions = analysis.figures
+        var line = String(format: "%4d쪽  영역 %d개  글자 상자 밖 잉크 %@  영역 안 글자 %d줄", page.index, regions.count,
                           percent(result.residualInkRatio), analysis.figureTextLineCount)
-        for (k, r) in result.regions.enumerated() {
+        for (k, r) in regions.enumerated() {
             line += String(format: "\n        #%d x=%.3f y=%.3f w=%.3f h=%.3f", k + 1, r.x, r.y, r.width, r.height)
         }
         print(line)
-        if result.regions.isEmpty { withoutRegions.append(result.residualInkRatio) } else {
+        if regions.isEmpty { withoutRegions.append(result.residualInkRatio) } else {
             withRegions.append(result.residualInkRatio)
             regionPages += 1
         }
         if let image = pageImages[page.index] {
             let base = URL(fileURLWithPath: figuresFolder)
-            let boxes = drawBoxes(on: image, lines: page.lines.map(\.box), regions: result.regions)
+            let boxes = drawBoxes(on: image, lines: page.lines.map(\.box), regions: regions)
             try ImageCodec.writePNG(boxes, to: base.appendingPathComponent(String(format: "%04d-boxes.png", page.index)))
-            for (k, r) in result.regions.enumerated() {
+            for (k, r) in regions.enumerated() {
                 if let crop = image.cropped(to: r) {
                     try ImageCodec.writePNG(crop, to: base.appendingPathComponent(String(format: "%04d-fig-%d.png", page.index, k + 1)))
                 }
@@ -146,7 +148,7 @@ for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.in
     print("\n=== \(page.index)쪽" + (analysis.imageSuggestion.map { "  ⚠ \($0)" } ?? ""))
     if raw {
         for l in page.lines {
-            let inFigure = page.figures.contains { $0.containsCenter(of: l.box) }
+            let inFigure = analysis.figures.contains { $0.containsCenter(of: l.box) }
             print(String(format: "  y=%.3f x=%.3f w=%.3f h=%.4f %@ ", l.box.y, l.box.x, l.box.width, l.box.height, l.color?.hex ?? "-")
                   + (inFigure ? "[그림 안] " : "") + l.text)
         }
