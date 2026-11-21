@@ -33,6 +33,8 @@ struct OCRPreviewView: View {
         .frame(minWidth: 900, idealWidth: 1280, maxWidth: .infinity, minHeight: 600, idealHeight: 840, maxHeight: .infinity)
         // SwiftUI 시트는 크기 조절이 꺼져 있고 최소 크기로 뜬다. 창 크기 조절을 켜고 화면에 맞게 크게 연다.
         .background(WindowAccessor { window in
+            // 닫기 뒤에도 시트가 남았는지 확인할 때 쓴다 (AppModel.closeOCRPreview)
+            if let window, model.previewWindow !== window { model.previewWindow = window }
             guard let window, !window.styleMask.contains(.resizable) else { return }
             window.styleMask.insert(.resizable)
             let visible = (window.screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
@@ -249,7 +251,7 @@ struct OCRPreviewView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer()
-                Button("닫기") { model.showOCRPreview = false }
+                Button("닫기") { model.closeOCRPreview(reason: "닫기 버튼·Esc") }
                     .keyboardShortcut(.cancelAction)
                 Button {
                     model.buildEPUB()
@@ -311,7 +313,7 @@ private struct PageTextView: View {
     }
 
     private func removed(_ line: AnalyzedLine) -> some View {
-        Text("\(line.text) (\(line.role == .pageNumber ? "쪽 번호" : "반복 머리글") · 제거됨)")
+        Text("\(line.text) (\(line.role == .pageNumber ? "쪽 번호" : (line.role == .decoration ? "장식" : "반복 머리글")) · 제거됨)")
             .font(.caption)
             .strikethrough()
             .foregroundStyle(.tertiary)
@@ -348,7 +350,7 @@ private struct BlockPreview: View {
     private var content: some View {
         switch block.kind {
         case .heading:
-            text(block.text, font: .system(size: block.headingLevel >= 3 ? 16 : 19, weight: .semibold))
+            text(block.text, font: .system(size: block.headingLevel >= 4 ? 14 : (block.headingLevel == 3 ? 16 : 19), weight: .semibold))
         case .epigraph, .blockquote:
             HStack(alignment: .top, spacing: 10) {
                 Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 3)
@@ -405,7 +407,7 @@ private struct BlockPreview: View {
     private var tags: [String] {
         var t: [String] = []
         switch block.kind {
-        case .heading: t.append(block.headingLevel >= 3 ? "절 제목 → 목차" : "장 제목 → 목차")
+        case .heading: t.append(block.headingLevel >= 4 ? "항목 제목 (목차 제외)" : (block.headingLevel == 3 ? "절 제목 → 목차" : "장 제목 → 목차"))
         case .epigraph: t.append("인용문")
         case .blockquote: t.append("블록 인용")
         case .scene: t.append("장면 전환")

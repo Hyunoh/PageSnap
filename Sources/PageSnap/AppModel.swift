@@ -1,9 +1,13 @@
 import AppKit
 import ApplicationServices
 import Observation
+import os
 import PageSnapCore
 import SwiftUI
 import UniformTypeIdentifiers
+
+/// 미리보기 시트 열기·닫기 기록. 확인: log show --predicate 'subsystem == "com.pagesnap.app" && category == "Preview"' --last 1d
+private let previewLog = Logger(subsystem: "com.pagesnap.app", category: "Preview")
 
 /// 메인 창에 표시할 화면.
 enum MainScreen {
@@ -37,7 +41,18 @@ final class AppModel {
     private(set) var displayPreview: CGImage?
     /// 글자 인식 결과 (미리보기·EPUB 생성용)
     private(set) var ocrReview: OCRReview?
-    var showOCRPreview = false
+    /// 미리보기 시트를 띄울지. 닫을 때는 `closeOCRPreview(reason:)`를 쓴다 (값만 바꾸면 시트가 남는 경우가 있었다).
+    var showOCRPreview = false {
+        didSet {
+            if oldValue != showOCRPreview {
+                previewLog.notice("showOCRPreview \(oldValue) → \(self.showOCRPreview), 붙은 시트=\(self.mainWindow?.attachedSheet != nil)")
+            }
+        }
+    }
+    /// 지금 떠 있는 미리보기 시트 창 (OCRPreviewView가 알려 준다)
+    @ObservationIgnored weak var previewWindow: NSWindow?
+    /// 미리보기 시트를 단 화면(CompletionView)을 다시 그리게 할 때 올린다. 값과 실제 시트가 어긋났을 때 쓴다.
+    private(set) var previewRefresh = 0
     /// 기존 PDF 가져오기 진행률
     private(set) var importProgress: (done: Int, total: Int)?
 
@@ -314,6 +329,7 @@ final class AppModel {
     func startOCR(fileName: String, excludeFront: Int, excludeBack: Int) {
         guard let session, workTask == nil else { return }
         if let review = ocrReview, review.excludeFront == excludeFront, review.excludeBack == excludeBack {
+            previewLog.notice("미리보기 다시 열기 (같은 범위)")
             showOCRPreview = true
             return
         }
@@ -337,6 +353,43 @@ final class AppModel {
         }
     }
 
+    /// 미리보기 시트를 닫는다.
+    /// 2026-11-20 사례: EPUB을 만든 뒤 `showOCRPreview`는 false가 됐는데 시트가 메인 창에 붙은 채 남았다.
+    /// 그 뒤로는 [닫기]·Esc가 false를 다시 false로 바꿀 뿐이라 아무 일도 일어나지 않고, 앱 종료도 거부됐다(-128).
+    /// 시험 앱 실험(값 false + 시트 붙음을 일부러 만듦): 같은 false 다시 넣기·AppKit endSheet·orderOut은 모두 효과 없고,
+    /// SwiftUI가 시트 줄을 다시 그리게 하거나(같은 false를 다시 읽음) 열었다 닫으면 내려갔다.
+    /// 그래서 값을 바꾼 뒤 미리보기 시트가 아직 붙어 있으면 ① 다시 그리기 ② 열었다 닫기 순으로 내린다.
+    func closeOCRPreview(reason: String) {
+        previewLog.notice("미리보기 닫기 요청: \(reason), 지금 값=\(self.showOCRPreview)")
+        showOCRPreview = false
+        Task { @MainActor [weak self] in
+            for attempt in 1...3 {
+                // SwiftUI 시트 닫기 애니메이션(약 0.3초)이 끝난 뒤 확인한다
+                try? await Task.sleep(for: .milliseconds(800))
+                guard let self, !self.showOCRPreview,
+                      let main = self.mainWindow, let sheet = main.attachedSheet else { return }
+                // 미리보기 시트일 때만 손댄다 (다른 시트는 건드리지 않는다)
+                guard let preview = self.previewWindow, sheet === preview else {
+                    previewLog.notice("닫기 뒤 남은 시트가 미리보기 시트가 아님 — 그대로 둠")
+                    return
+                }
+                let detail = "보임=\(sheet.isVisible) 앱 활성=\(NSApp.isActive) 시트=\(NSStringFromRect(sheet.frame)) 메인=\(NSStringFromRect(main.frame))"
+                switch attempt {
+                case 1:
+                    previewLog.error("미리보기 시트가 닫히지 않고 남음 (\(reason)) — 다시 그려 내림. \(detail)")
+                    previewRefresh += 1
+                case 2:
+                    previewLog.error("다시 그려도 남음 (\(reason)) — 열었다 닫아 내림. \(detail)")
+                    showOCRPreview = true
+                    try? await Task.sleep(for: .milliseconds(300))
+                    showOCRPreview = false
+                default:
+                    previewLog.fault("미리보기 시트를 내리지 못함 (\(reason)). \(detail)")
+                }
+            }
+        }
+    }
+
     func cancelWork() {
         workTask?.cancel()
     }
@@ -352,7 +405,7 @@ final class AppModel {
             do {
                 let file = try await session.exportEPUB(document: document, coverPage: review.coverPage, profile: profile,
                                                         fileName: review.title, folder: folder)
-                showOCRPreview = false
+                closeOCRPreview(reason: "EPUB 생성 완료")
                 exportSucceeded(file)
             } catch is CancellationError {
                 showToast("EPUB 만들기를 취소했습니다.", .info)
@@ -380,7 +433,7 @@ final class AppModel {
         session.close()
         self.session = nil
         ocrReview = nil
-        showOCRPreview = false
+        closeOCRPreview(reason: "완료")
         toast = names.isEmpty ? nil : Toast(message: "저장한 파일: " + names.joined(separator: ", "), style: .success,
                                             revealURL: session.exportedFiles.last?.url)
     }
@@ -390,7 +443,7 @@ final class AppModel {
         session?.discard()
         session = nil
         ocrReview = nil
-        showOCRPreview = false
+        closeOCRPreview(reason: "폐기")
         showToast("캡처를 폐기했습니다.", .info)
     }
 

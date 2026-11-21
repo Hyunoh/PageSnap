@@ -30,6 +30,8 @@ struct CompletionView: View {
 
     var body: some View {
         @Bindable var model = model
+        // 미리보기 시트가 값과 어긋나 남았을 때 다시 그려 내리기 위해 읽는다 (AppModel.closeOCRPreview)
+        let _ = model.previewRefresh
         VStack(alignment: .leading, spacing: 12) {
             header
             thumbnails

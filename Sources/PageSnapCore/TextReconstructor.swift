@@ -13,9 +13,11 @@ public enum LineRole: String, Sendable, Equatable {
     case pageNumber
     /// 그림·표 영역 안의 글자 (그래프 축 이름, 표 칸 글자). 본문에서는 빼고 그림 이미지에만 남는다.
     case figureText
+    /// 소제목 밑줄 끝의 `+`·`-` 같은 장식 기호 (지움)
+    case decoration
 
-    /// 쪽 번호·반복 머리글처럼 지운 줄. 그림 안 글자는 지운 것이 아니라 그림에 속한 것이라 포함하지 않는다.
-    public var isRemoved: Bool { self == .runningHeader || self == .pageNumber }
+    /// 쪽 번호·반복 머리글·장식처럼 지운 줄. 그림 안 글자는 지운 것이 아니라 그림에 속한 것이라 포함하지 않는다.
+    public var isRemoved: Bool { self == .runningHeader || self == .pageNumber || self == .decoration }
     public var isFigureText: Bool { self == .figureText }
 }
 
@@ -27,6 +29,8 @@ public struct AnalyzedLine: Sendable, Equatable {
     public var color: ColorRGB?
     /// 추정 글자 크기 (1em, 쪽 높이 비율). 한글은 줄 너비 ÷ 글자 수, 그 밖에는 상자 높이로 추정한다.
     public var em: Double = 0
+    /// 획 굵기 (px). 없으면 굵음을 판정하지 않는다.
+    public var stroke: Double? = nil
 }
 
 /// 원문 조판에서 감지한 블록 종류.
@@ -59,6 +63,12 @@ public struct PageBlock: Sendable, Equatable {
     public var continuesFromPrevious = false
     /// 다음 쪽 첫 문단이 여기에 이어 붙는다.
     public var continuesToNext = false
+    /// 마지막 줄이 오른쪽 끝까지 차 있다 (쪽 경계에서 낱말이 잘렸는지 판정하는 데 쓴다)
+    public var endsFull = false
+    /// 앞 쪽 마지막 문단에 이어 붙일 때 공백 없이 붙인다 (낱말 가운데서 쪽이 넘어감)
+    public var joinsWithoutSpace = false
+    /// 첫 줄 들여쓰기 (em, 들여 쓴 문단만). 책 전체 중앙값으로 EPUB 들여쓰기 폭을 정한다.
+    public var indentEm: Double = 0
     /// 그림 블록의 원본 영역 (좌상단 원점, 0~1). 그림이 아니면 nil.
     public var region: NormalizedRect?
     /// 제목 단계를 정할 때 쓰는 글자 높이
@@ -153,12 +163,15 @@ public struct TextReconstructor: Sendable {
         }
         let calibration = Self.emCalibration(sized.flatMap { $0 })
         let repeatedKeys = repeatedMarginKeys(merged)
-        let roled = zip(merged, sized).map { page, lines in
-            lines.map { item -> AnalyzedLine in
+        let roled = zip(zip(merged, outside), sized).map { pair, lines in
+            let (page, rawPage) = pair
+            // 쪽 번호와 같은 줄의 조각은 한 줄로 합쳐지므로 쪽 번호는 합치기 전 조각(rawPage)에서 찾는다
+            let marginRoles = marginRoles(for: page.lines, rows: rawPage.lines, repeatedKeys: repeatedKeys)
+            return lines.enumerated().map { index, item -> AnalyzedLine in
                 let line = item.line
                 return AnalyzedLine(text: line.text, box: line.box, confidence: line.confidence,
-                                    role: marginRole(line, repeatedKeys: repeatedKeys) ?? .body, color: line.color,
-                                    em: item.widthEm ?? line.box.height * calibration)
+                                    role: marginRoles[index] ?? .body, color: line.color,
+                                    em: item.widthEm ?? line.box.height * calibration, stroke: line.stroke)
             }
         }
         let metrics = Metrics(pages: roled)
@@ -168,7 +181,7 @@ public struct TextReconstructor: Sendable {
             result.append(analyzePage(page, lines: lines, figureLines: splits[index].inside, metrics: metrics))
         }
         assignHeadingLevels(&result)
-        linkAcrossPages(&result)
+        linkAcrossPages(&result, vocabulary: metrics.vocabulary)
         return result
     }
 
@@ -189,7 +202,8 @@ public struct TextReconstructor: Sendable {
         })
         return pages.map { page in
             guard !page.figures.isEmpty else { return page }
-            let protected = Set(page.lines.indices.filter { marginRole(page.lines[$0], repeatedKeys: repeatedKeys) != nil })
+            let roles = marginRoles(for: page.lines, rows: page.lines, repeatedKeys: repeatedKeys)
+            let protected = Set(page.lines.indices.filter { roles[$0] != nil })
             let extended = FigureCaptions.extend(page: page, lineHeight: lineHeight, protected: protected,
                                                  maxSize: options.captionMaxSize, maxGap: options.captionMaxGap)
             guard !extended.absorbed.isEmpty else { return page }
@@ -236,7 +250,8 @@ public struct TextReconstructor: Sendable {
             let ems = group.map { widthEm($0, page: page) }
             guard !ems.contains(where: { $0 == nil }) else { return (mergeGroup(group), nil) }
             // 조각마다 글자 수 가중 평균
-            let units = group.map { textUnits($0.text) ?? 0 }
+            // (한글 구간으로 잰 줄은 영문이 많아 `textUnits`가 nil일 수 있다 → 글자 수로 가중)
+            let units = group.map { textUnits($0.text) ?? Double($0.text.count) }
             let total = units.reduce(0, +)
             let em = total > 0 ? zip(ems, units).reduce(0.0) { $0 + $1.0! * $1.1 } / total : nil
             return (mergeGroup(group), em)
@@ -246,7 +261,7 @@ public struct TextReconstructor: Sendable {
     // MARK: 글자 크기
 
     /// 줄의 글자 폭 합 (1em 단위). 한글·한자·가나·전각 문자가 대부분인 줄만 잴 수 있다 (고정 폭이라 정확함).
-    static func textUnits(_ text: String) -> Double? {
+    public static func textUnits(_ text: String) -> Double? {
         var total = 0.0, wide = 0
         for s in text.unicodeScalars {
             switch s.value {
@@ -268,6 +283,13 @@ public struct TextReconstructor: Sendable {
 
     /// 줄 너비 ÷ 글자 폭 합으로 잰 글자 크기 (쪽 높이 비율). 상자 높이와 동떨어지면 nil.
     static func widthEm(_ line: OCRLine, page: OCRPage) -> Double? {
+        // 영문이 섞인 줄은 인식 단계에서 영문 글자를 뺀 한글 구간으로 잰 크기(`runEm`)를 쓴다. 작게 조판된 영문 괄호가 줄 전체
+        // 크기를 0.91배로 만들어 "작은 글씨"로 오판되는 것을 막는다 (실제 session-20261120-232140 3·31쪽). 상자 높이 대비
+        // 범위 검사는 그대로 둔다 (한글 구간이 잘못 재진 경우를 거른다).
+        if let run = line.runEm {
+            let ratio = run / max(line.box.height, 0.0001)
+            return (0.45...1.3).contains(ratio) ? run : nil
+        }
         guard let units = textUnits(line.text) else { return nil }
         let em = line.box.width * Double(page.pixelWidth) / units / Double(page.pixelHeight)
         let ratio = em / max(line.box.height, 0.0001)
@@ -306,12 +328,22 @@ public struct TextReconstructor: Sendable {
         let maxX = parts.map(\.box.maxX).max()!
         let maxY = parts.map(\.box.maxY).max()!
         let totalChars = parts.reduce(0) { $0 + $1.text.count }
+        let main = parts.max { $0.text.count < $1.text.count }!
         let confidence = parts.reduce(0.0) { $0 + $1.confidence * Double($1.text.count) } / Double(max(totalChars, 1))
         return OCRLine(
             text: parts.map(\.text).joined(separator: " "),
             box: NormalizedRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY),
             confidence: confidence,
-            color: parts.first { $0.color != nil }?.color
+            // 색 있는 조각의 글자 수가 과반일 때만 줄 전체에 색을 준다 (실제 6쪽 보라색 이름표 "할머니:" 조각 때문에
+            // 대사 줄 전체가 보라색이 되던 문제)
+            color: {
+                let colored = parts.filter { $0.color != nil }
+                guard let first = colored.first,
+                      colored.reduce(0, { $0 + $1.text.count }) * 2 > totalChars else { return nil }
+                return first.color
+            }(),
+            stroke: main.stroke,
+            runEm: main.runEm
         )
     }
 
@@ -347,6 +379,34 @@ public struct TextReconstructor: Sendable {
         return Set(counts.filter { $0.value >= threshold }.map(\.key))
     }
 
+    /// 한 쪽의 줄마다 머리글·쪽 번호 역할을 판정한다 (해당 없으면 nil). `analyze`와 `extendFigureRegions`가 같은 판정을 쓴다.
+    ///
+    /// 줄 하나만 보는 `marginRole`에 더해, 위·아래 여백 영역 안에서 같은 쪽의 쪽 번호 줄과 세로 중심이 거의 같은 줄
+    /// (중심 y 차이가 두 상자 높이 중 작은 쪽의 절반 미만)은 머리글·꼬리글로 지운다. 장마다 꼬리글이 다르고
+    /// "제3장"이 "제3/제잠/제레장/제장장"으로 갈려 읽혀 반복 판정(30%)에 걸리지 못하는 경우를 잡는다
+    /// (실제 session-20261117-205438 10쪽: 쪽 번호 "031"과 같은 줄 y=0.962의 "제3장 | 1929년, …").
+    /// 쪽 번호와 같은 줄이 아닌 여백 영역 줄(2쪽 맨 위 소제목, y=0.028)은 지우지 않는다.
+    ///
+    /// - Parameters:
+    ///   - lines: 역할을 정할 줄 (조각을 합친 뒤일 수 있다)
+    ///   - rows: 쪽 번호를 찾을 줄. 합치기 전 조각을 넘긴다. 쪽 번호와 같은 줄의 조각은 합쳐질 때 "제3 | … 031"처럼
+    ///     쪽 번호가 글자에 섞여 버리기 때문이다 (같은 줄 판정 기준이 `groupFragments`와 같다).
+    func marginRoles(for lines: [OCRLine], rows: [OCRLine], repeatedKeys: Set<String>) -> [LineRole?] {
+        var roles = lines.map { marginRole($0, repeatedKeys: repeatedKeys) }
+        let numbers = rows.filter {
+            inMarginZone($0) && !Self.isSceneBreakText($0.text) && Self.isPageNumber($0.text)
+        }
+        guard !numbers.isEmpty else { return roles }
+        for i in lines.indices where roles[i] == nil && inMarginZone(lines[i]) && !Self.isSceneBreakText(lines[i].text) {
+            let line = lines[i]
+            let onSameRow = numbers.contains { other in
+                return abs(line.box.midY - other.box.midY) < min(line.box.height, other.box.height) / 2
+            }
+            if onSameRow { roles[i] = .runningHeader }
+        }
+        return roles
+    }
+
     private func marginRole(_ line: OCRLine, repeatedKeys: Set<String>) -> LineRole? {
         guard inMarginZone(line) else { return nil }
         // 장식 기호만 있는 줄(장면 전환)은 지우지 않는다
@@ -367,9 +427,15 @@ public struct TextReconstructor: Sendable {
         let lineGap: Double
         /// 본문 글자 크기 중앙값 (1em, 쪽 높이 비율). 글자 크기 비교와 들여쓰기 측정에 쓴다.
         let bodyEm: Double
+        /// 책 전체 어휘 (낱말 가운데 줄바꿈 판정)
+        var vocabulary = JoinVocabulary.empty
+        /// 책 본문 줄 획 굵기 중앙값 (굵은 줄 판정 기준). 획 굵기가 없는 예전 인식 결과면 nil.
+        var strokeReference: Double?
 
         init(pages: [[AnalyzedLine]]) {
             let body = pages.map { $0.filter { $0.role == .body } }
+            vocabulary = JoinVocabulary(lines: body.flatMap { $0.map(\.text) })
+            strokeReference = Self.median(body.flatMap { $0.compactMap(\.stroke) })
             let heights = body.flatMap { $0.map(\.box.height) }
             let h = Self.median(heights) ?? 0.02
             var gaps: [Double] = []
@@ -432,6 +498,8 @@ public struct TextReconstructor: Sendable {
         let gapBefore: Double?
         /// 앞 줄과의 사이에 그림 영역이 끼어 있다. 이때 빈 공간은 그림 여백일 수 있어 문단 간격으로 읽지 않는다.
         var figureBefore = false
+        /// 굵은 글씨 줄 (획 굵기가 책 본문 중앙값의 1.35배 이상). 굵은 줄은 크기가 작아도 "작은 글씨"로 보지 않는다.
+        var bold = false
 
         var text: String { line.text }
         var centered: Bool { leftGap > 0.08 && rightGap > 0.08 && abs(leftGap - rightGap) < 0.05 }
@@ -439,7 +507,7 @@ public struct TextReconstructor: Sendable {
         var isShort: Bool { rightGap > 0.12 }
         var isScene: Bool { TextReconstructor.isSceneBreakText(line.text) }
         var hasListMarker: Bool { TextReconstructor.hasListMarker(line.text) }
-        var sizeClass: SizeClass { TextReconstructor.sizeClass(ofRatio: size) }
+        var sizeClass: SizeClass { bold ? .normal : TextReconstructor.sizeClass(ofRatio: size) }
     }
 
     static let sceneCharacters = CharacterSet(charactersIn: "*＊⁂◆◇○●■□~～·・…※—-=•◎☆★ ")
@@ -503,6 +571,25 @@ public struct TextReconstructor: Sendable {
         let textWidth = max(rightEdge - leftMargin, 0.01)
         let em = metrics.bodyEm * page.heightToWidth  // 1글자 너비 (가로 정규화 단위)
 
+        // 장식 기호: 소제목(색 있는 한 줄) 밑줄 끝에 붙는 `+`·`-` 한두 글자 (실제 session-20261117-205438 6·8·14·22쪽 `+` x≈0.904,
+        // 3쪽 `-` x 0.819). 오른쪽 정렬이고 바로 위 줄이 색 있는 짧은 줄이며 본문 줄 높이 1.5배 안이면 지운다.
+        // 소제목이 아닌 줄 아래의 `-`(진짜 장면 전환)는 위 줄이 색 없는 본문이라 지우지 않는다.
+        // 소제목 판정은 블록을 만든 뒤에 하므로 여기서는 "바로 위의 유채색 짧은 줄"로 본다.
+        for (n, i) in content.enumerated() where n > 0 && lines[i].role == .body {
+            let l = lines[i]
+            let t = l.text.trimmingCharacters(in: .whitespaces)
+            guard (1...2).contains(t.count), t.allSatisfy({ "+-–—|＋".contains($0) }) else { continue }
+            let leftGap = max(0, l.box.x - leftMargin) / textWidth
+            let rightGap = max(0, rightEdge - l.box.maxX) / textWidth
+            guard rightGap < 0.03 || leftGap > 0.5 else { continue }
+            let above = lines[content[n - 1]]
+            guard above.role == .body, above.color?.isChromatic == true, above.text.count <= 40,
+                  !Self.endsSentence(above.text),
+                  l.box.y - above.box.maxY <= 1.5 * metrics.lineHeight else { continue }
+            lines[i].role = .decoration
+        }
+        content = content.filter { !lines[$0].role.isRemoved }
+
         // 줄 사이 빈 공간에서는 그 사이에 낀 그림 영역의 높이를 뺀다 (그림이 설명하는 빈 공간은 빈 공간이 아니다)
         let figures = page.figures.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
         func gap(from top: Double, to bottom: Double) -> Double {
@@ -527,6 +614,7 @@ public struct TextReconstructor: Sendable {
                 size: l.em / metrics.bodyEm,
                 gapBefore: previousBottom.map { gap(from: $0, to: l.box.y) }
             )
+            info.bold = StrokeMeter.isBold(stroke: l.stroke, reference: metrics.strokeReference)
             if let top = previousBottom { info.figureBefore = figureBetween(top, l.box.y) }
             infos.append(info)
             previousBottom = l.box.maxY
@@ -557,6 +645,14 @@ public struct TextReconstructor: Sendable {
             }
             var block = bodyBlock(group, metrics: metrics)
             block.top = group[0].line.box.y
+            if let level = subheadingLevel(group, block: block, metrics: metrics) {
+                block.kind = .heading
+                block.headingLevel = level
+                block.style.bold = false  // 제목은 CSS가 굵게 낸다
+                block.measure = group[0].line.em
+                block.style.indented = false
+                block.style.spaceBefore = false
+            }
             blocks.append(block)
         }
 
@@ -641,9 +737,10 @@ public struct TextReconstructor: Sendable {
             return true
         }
         if cur.figureBefore {
-            // 사이에 그림이 낀 줄: 빈 공간이 그림 여백인지 문단 간격인지 알 수 없으므로 크기를 근거로 쓰지 않고 흔적만 본다.
-            // 앞 줄이 오른쪽 끝까지 차 있고 문장이 끝나지 않았을 때만 같은 문단이다 (나머지 규칙은 아래에서 그대로 적용)
-            if !(prev.rightGap < 0.04 && !Self.endsSentence(prev.text)) { return true }
+            // 사이에 그림이 낀 줄은 항상 새 블록이다. 문단이 그림을 건너 이어지게 두면 그림 블록이 문단 뒤로 밀려
+            // 원본과 자리가 달라진다 (사용자 요청 "원본과 같은 위치"로 이전 결정 — 앞 줄이 꽉 차고 문장이 안 끝났으면
+            // 같은 문단 — 을 바꿨다). 그림 뒤 블록은 첫 줄이 들여 쓰이지 않았으므로 noindent가 된다.
+            return true
         } else if let gap = cur.gapBefore, gap > metrics.paragraphGap {
             return true
         }
@@ -651,21 +748,73 @@ public struct TextReconstructor: Sendable {
         // (본문 속 작은 글씨 괄호 "(지금은 계 / 약서에 …)"가 줄을 넘어가 줄마다 크기가 다르게 재지는 경우)
         let sentenceContinues = prev.rightGap < 0.04 && !Self.endsSentence(prev.text)
         if prev.sizeClass != cur.sizeClass, !sentenceContinues { return true }
+        // 굵은 줄과 보통 줄은 서로 다른 블록 (굵은 소제목 바로 아래 본문이 이어져도 소제목이 따로 서게 한다)
+        if prev.bold != cur.bold, !sentenceContinues { return true }
         if prev.centered != cur.centered || prev.rightAligned != cur.rightAligned { return true }
         let inListItem = first.hasListMarker
         // 들여쓰기가 늘어나면 새 문단(첫 줄 들여쓰기) 또는 블록 인용의 시작. 목록 항목의 내어쓰기 줄은 예외
-        if !inListItem, cur.indent - prev.indent >= 0.5 { return true }
-        // 블록 인용이 끝남
-        if group.allSatisfy({ $0.indent >= 1.5 }), cur.indent < 1.2 { return true }
+        // 단, 앞 줄이 오른쪽 끝까지 차 있고 문장이 끝나지 않았으면 같은 문단의 둘째 줄이다 (내어쓰기 대화문:
+        // 실제 session-20261117-205438 5쪽 `할머니: "… 새 신발 한 짝`(x 0.096) 다음 `을 사줄 수 있는 …`(x 0.192))
+        if !inListItem, cur.indent - prev.indent >= 0.5, !sentenceContinues { return true }
+        // 새 문단 줄이 연달아 오는 들여 쓴 짧은 문단 (실제 6쪽 x≈0.188 다섯 줄, 7쪽 x 0.100 → 0.096): 둘 다 들여 쓰였고,
+        // 앞 줄은 문장으로 끝났으며 오른쪽 끝이 조금 비어 있다. 기준 0.012는 양쪽 맞춤으로 꽉 찬 줄의 rightGap이
+        // 0~0.005(raw-before 2쪽 본문 줄들 x+w = 0.942~0.946)이고 7쪽의 문단 끝 줄이 0.019인 데서 정했다.
+        // 묶음이 둘 이상이면 묶음의 가장 오른쪽 끝보다도 0.012 넘게 짧아야 한다 (오른쪽을 좁힌 인용문 오탐 방지).
+        if cur.indent >= 0.7, abs(cur.indent - prev.indent) < 0.5, Self.endsSentence(prev.text),
+           prev.rightGap > 0.012,
+           group.count < 2 || prev.rightGap - (group.map(\.rightGap).min() ?? 0) > 0.012 { return true }
+        // 블록 인용이 끝남. 단 첫 줄 하나뿐인 묶음이 오른쪽 끝까지 차 있으면 블록 인용이 아니라 들여 쓴 문단의 첫 줄이다
+        // (이 책의 첫 줄 들여쓰기는 x 0.042, 약 1.58글자라 1.5 기준에 걸린다: 실제 2쪽 "문제는 낙관의 존재가 … 방식이었 / 다.")
+        let indentedFirstLineOnly = group.count == 1 && prev.rightGap < 0.04
+        if !indentedFirstLineOnly, group.allSatisfy({ $0.indent >= 1.5 }), cur.indent < 1.2 { return true }
         // 짧게 끝나며 문장이 끝난 줄 다음은 새 문단 (가운데 정렬 블록은 줄마다 짧으므로 예외)
         if prev.isShort, !prev.centered, Self.endsSentence(prev.text) { return true }
         return false
+    }
+
+    /// 소제목이면 단계(3 = 목차에 들어가는 절, 4 = 목차에 안 넣는 항목 제목), 아니면 nil.
+    ///
+    /// 공통: 한 줄, 시작 정렬, 40자 이하, 쪽 첫 줄이거나 앞과의 간격이 문단 간격(`paragraphGap`)보다 크거나 바로 앞이 그림.
+    /// 위치 기준을 빈 줄(`blankLineGap`)이 아니라 `paragraphGap`으로 한 것은 빈 줄 기준이 이 책에서 경계값이라 흔들리기 때문이다.
+    /// - 색이 있는(유채색) 줄: 문장 부호로 끝나지 않는 보통 크기 줄 → 3단계 (실제 session-20261117-205438 2·3·6·8·14·20·22쪽).
+    /// - 굵은 줄(획 굵기): 문장(`.?!…`)으로 끝나지 않는 굵은 한 줄. 목록 기호로 시작해도("① 헤지 금융(Hedge Finance)") 소제목이다.
+    ///   색이 있으면 3단계, 검은색이면 4단계다 (실제 session-20261120-232140 15~23·38·39쪽 "1929년: …", 4쪽 항목 제목).
+    ///   ")"로 끝나는 항목 제목이 있어 굵은 줄의 문장 끝은 `endsSentence`보다 좁게 본다.
+    private func subheadingLevel(_ group: [LineInfo], block: PageBlock, metrics: Metrics) -> Int? {
+        guard group.count == 1, let first = group.first, block.style.alignment == .start, first.text.count <= 40 else { return nil }
+        let chromatic = first.line.color?.isChromatic == true
+        if first.bold {
+            // 소제목은 본문 왼쪽 여백에서 시작한다 (실제 15~39쪽 제목 leftGap 0~0.05). 왼쪽이 많이 빈 굵은 줄은 가운데에 놓인
+            // 수식(37쪽 "실질금리 = 명목금리 - 인플레이션율" leftGap 0.36)이라 굵은 문단으로 둔다.
+            guard first.leftGap <= 0.1,
+                  block.kind == .paragraph || block.kind == .listItem,
+                  Self.isBoldHeadingText(first.text) else { return nil }
+        } else {
+            guard block.kind == .paragraph, block.style.size == .normal, chromatic, !Self.endsSentence(first.text) else { return nil }
+        }
+        if !first.figureBefore, let gap = first.gapBefore, gap <= metrics.paragraphGap { return nil }
+        return chromatic ? 3 : (first.bold ? 4 : nil)
+    }
+
+    /// 굵은 소제목 글자로 쓸 수 있는지: 여는 따옴표로 시작하지 않고, 끝의 닫는 따옴표·괄호류(” ’ " ' 」 』 》)를 벗긴 뒤
+    /// `.?!…。`로 끝나지 않아야 한다. 항목 제목 끝의 ")"는 벗기지 않으므로 허용된다.
+    /// (실제 session-20261120-232140 14쪽 색 글자 `"이번에는 다르다."` 획 굵기 2.27은 기준 2.42와 6% 차이라 굵게 잡힐 수 있다)
+    static func isBoldHeadingText(_ text: String) -> Bool {
+        var t = Substring(text.trimmingCharacters(in: .whitespaces))
+        guard let first = t.first, !"“\"‘'「『".contains(first) else { return false }
+        while let last = t.last, "”’\"'」』》".contains(last) { t = t.dropLast() }
+        guard let last = t.last else { return false }
+        return !".?!…。".contains(last)
     }
 
     private func bodyBlock(_ group: [LineInfo], metrics: Metrics) -> PageBlock {
         let first = group[0]
         let alignment: BlockAlignment = group.allSatisfy(\.centered) ? .center
             : (group.allSatisfy(\.rightAligned) ? .end : .start)
+
+        // 내어쓰기: 첫 줄이 나머지 줄보다 덜 들여 쓰인 문단 (대화문 `할머니: "…` 아래 줄들이 한 칸 안으로 들어간다)
+        let restIndent = group.count > 1 ? group.dropFirst().map(\.indent).min()! : 0
+        let isHanging = group.count > 1 && alignment == .start && !first.hasListMarker && restIndent - first.indent >= 0.7
 
         var kind: PageBlockKind = .paragraph
         if group.allSatisfy(\.isScene) {
@@ -675,7 +824,7 @@ public struct TextReconstructor: Sendable {
         } else if first.hasListMarker, !(Self.isHangulListMarker(first.text) && first.gapBefore == nil) {
             // "가." 같은 한글 목록 기호는 쪽 첫 줄이면 앞 쪽에서 이어진 "…안 / 다." 일 수 있어 목록으로 보지 않는다
             kind = .listItem
-        } else if group.count >= 2, alignment == .start, group.allSatisfy({ $0.indent >= 1.5 }) {
+        } else if group.count >= 2, alignment == .start, group.allSatisfy({ $0.indent >= 1.5 }), !isHanging {
             kind = .blockquote
         }
 
@@ -684,7 +833,7 @@ public struct TextReconstructor: Sendable {
         for (prev, cur) in zip(group, group.dropFirst()) {
             if alignment != .start || (prev.rightGap > 0.2 && !Self.endsSentence(prev.text)) {
                 text += "\n" + cur.text
-            } else if prev.rightGap < 0.04, Self.isMidWordBreak(prev.text, cur.text) {
+            } else if prev.rightGap < 0.04, Self.isMidWordBreak(prev.text, cur.text) || metrics.vocabulary.joins(prev.text, cur.text) {
                 // 글자 단위로 줄을 바꾸는 조판: "도전하 / 고 배우고" → "도전하고 배우고"
                 text = text.trimmingCharacters(in: .whitespaces) + cur.text.trimmingCharacters(in: .whitespaces)
             } else {
@@ -694,11 +843,19 @@ public struct TextReconstructor: Sendable {
 
         let baseIndent = group.count > 1 ? group.dropFirst().map(\.indent).min()! : (kind == .blockquote ? 1.5 : 0)
         var indented = alignment == .start && kind != .scene && first.indent - baseIndent >= 0.7
+        var hangingIndent = 0.0
+        if isHanging, kind == .paragraph {
+            hangingIndent = restIndent - first.indent
+            indented = false
+        }
         // 왼쪽이 통째로 빈 블록: 블록 인용, 또는 2글자 이상 들여 쓴 한 줄 (인용문 출처 등)
         var inset = 0.0
         if alignment == .start, kind == .blockquote || (kind == .paragraph && group.count == 1 && first.indent >= 2) {
             inset = Self.insetValue(group)
             if kind == .paragraph { indented = false }
+        } else if hangingIndent > 0 {
+            // 블록 왼쪽 빈 공간은 첫 줄의 위치 (나머지 줄은 내어쓰기 폭만큼 더 안쪽)
+            inset = Self.insetValue([first])
         }
 
         var style = BlockStyle(
@@ -708,10 +865,15 @@ public struct TextReconstructor: Sendable {
             alignment: alignment,
             size: Self.sizeClass(of: group),
             color: Self.dominantColor(group),
-            inset: inset
+            inset: inset,
+            hangingIndent: hangingIndent,
+            bold: group.allSatisfy(\.bold)
         )
         if kind == .scene { style.alignment = .center }
-        return PageBlock(kind: kind, text: text, style: style)
+        var block = PageBlock(kind: kind, text: text, style: style)
+        block.endsFull = (group.last?.rightGap ?? 1) < 0.04
+        if kind == .paragraph, indented { block.indentEm = first.indent - baseIndent }
+        return block
     }
 
     private func epigraphBlock(_ group: [LineInfo], metrics: Metrics) -> PageBlock {
@@ -737,25 +899,34 @@ public struct TextReconstructor: Sendable {
         // 여러 줄 제목은 원문의 줄바꿈과 연 구분을 그대로 둔다 (목차에는 한 줄로 넣는다)
         let headingHeight = Metrics.median(group.map(\.line.box.height)) ?? metrics.lineHeight
         var text = group[0].text
-        for cur in group.dropFirst() {
-            let stanzaBreak = (cur.gapBefore ?? 0) > metrics.lineGap + 0.6 * headingHeight
+        for (n, cur) in group.dropFirst().enumerated() {
+            // 장 번호 띠("제3장")가 큰 글씨로 읽혀 제목 묶음에 들어온 경우는 연 구분이 아니라 줄바꿈 하나로 잇는다
+            // (다시 읽어 숫자가 들어가면 글자 폭이 달라져 본문 크기를 넘는다: 실제 1·8·15쪽)
+            let stanzaBreak = !(n == 0 && ChapterLabel.accepted(group[0].text) != nil)
+                && (cur.gapBefore ?? 0) > metrics.lineGap + 0.6 * headingHeight
             text += (stanzaBreak ? "\n\n" : "\n") + cur.text
         }
         // "1장" 같은 작은 장 번호가 쪽 맨 앞에 따로 있으면 제목에 합친다
         var top = group[0].line.box.y
         if blocks.count == 1, blocks[0].kind == .paragraph, blocks[0].text.count <= 12,
            !blocks[0].text.contains("\n"), !Self.endsSentence(blocks[0].text) {
-            text = blocks[0].text + " " + text
+            text = blocks[0].text + "\n" + text
             top = min(top, blocks[0].top)
             blocks.removeAll()
+        }
+        // 제목은 본문보다 가운데 기준을 느슨하게 본다: 양쪽 여백이 0.03을 넘고 차이가 0.03 미만 (실제 8쪽 장 제목
+        // "2000년, 인터넷은 살아남았지만" 양쪽 여백 약 0.07은 본문 기준 0.08에 못 미쳐 margin-left 7%로 나왔다).
+        // 장 번호 줄은 판정에 넣지 않는다: 어두운 띠의 위치가 제목 줄과 따로 놓여 있어 판정을 흔든다.
+        let headingCentered = group.allSatisfy {
+            $0.centered || ($0.leftGap > 0.03 && $0.rightGap > 0.03 && abs($0.leftGap - $0.rightGap) < 0.03)
         }
         var block = PageBlock(kind: .heading, text: text, style: BlockStyle(
             indented: false,
             spaceBefore: false,
-            alignment: group.allSatisfy(\.centered) ? .center : .start,
+            alignment: headingCentered ? .center : .start,
             size: .normal,
             color: Self.dominantColor(group),
-            inset: group.allSatisfy(\.centered) ? 0 : Self.insetValue(group)
+            inset: headingCentered ? 0 : Self.insetValue(group)
         ))
         block.measure = group.map(\.line.em).max() ?? metrics.bodyEm
         block.top = top
@@ -764,7 +935,8 @@ public struct TextReconstructor: Sendable {
 
     /// 문단 글자 크기: 글자 수로 가중한 중앙값 (짧은 끝줄 하나가 문단 전체 크기를 바꾸지 않게)
     static func sizeClass(of group: [LineInfo]) -> SizeClass {
-        sizeClass(ofRatio: Metrics.weightedMedian(group.map { ($0.size, Double($0.text.count)) }) ?? 1)
+        if group.allSatisfy(\.bold) { return .normal }
+        return sizeClass(ofRatio: Metrics.weightedMedian(group.map { ($0.size, Double($0.text.count)) }) ?? 1)
     }
 
     /// 본문 대비 글자 크기 비율 → 크기 단계
@@ -817,7 +989,7 @@ public struct TextReconstructor: Sendable {
     /// 기준 크기에서는 이미지로 넣기를 권하는 쪽과, 다른 제목보다 2배 넘게 큰 첫 쪽 글씨(표지)를 뺀다.
     private func assignHeadingLevels(_ pages: inout [PageAnalysis]) {
         func headingSizes(_ page: PageAnalysis) -> [Double] {
-            page.blocks.filter { $0.kind == .heading }.map(\.measure)
+            page.blocks.filter { $0.kind == .heading && $0.headingLevel != 4 }.map(\.measure)
         }
         let textPages = pages.filter { !$0.suggestsImage }
         var heights = textPages.flatMap(headingSizes)
@@ -828,7 +1000,8 @@ public struct TextReconstructor: Sendable {
         if heights.isEmpty { heights = pages.flatMap(headingSizes) }
         guard let maxHeight = heights.max(), maxHeight > 0 else { return }
         for p in pages.indices {
-            for b in pages[p].blocks.indices where pages[p].blocks[b].kind == .heading {
+            // 4단계(굵은 검은 항목 제목)는 크기로 다시 정하지 않는다
+            for b in pages[p].blocks.indices where pages[p].blocks[b].kind == .heading && pages[p].blocks[b].headingLevel != 4 {
                 pages[p].blocks[b].headingLevel = pages[p].blocks[b].measure >= 0.88 * maxHeight ? 2 : 3
             }
         }
@@ -836,7 +1009,7 @@ public struct TextReconstructor: Sendable {
 
     // MARK: 쪽 경계
 
-    private func linkAcrossPages(_ pages: inout [PageAnalysis]) {
+    private func linkAcrossPages(_ pages: inout [PageAnalysis], vocabulary: JoinVocabulary) {
         guard pages.count > 1 else { return }
         for i in 1..<pages.count {
             let prev = pages[i - 1]
@@ -850,6 +1023,9 @@ public struct TextReconstructor: Sendable {
                   last.kind == .paragraph, last.style.alignment == .start,
                   !Self.endsSentence(last.text) else { continue }
             pages[i].blocks[firstIndex].continuesFromPrevious = true
+            // 앞 쪽 마지막 줄이 꽉 찼고 낱말 가운데서 쪽이 넘어갔으면 공백 없이 붙인다 (줄 안 잇기와 같은 판정)
+            pages[i].blocks[firstIndex].joinsWithoutSpace = last.endsFull
+                && (Self.isMidWordBreak(last.text, first.text) || vocabulary.joins(last.text, first.text))
             pages[i - 1].blocks[lastIndex].continuesToNext = true
         }
     }

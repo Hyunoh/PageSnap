@@ -23,6 +23,10 @@ enum TextRecognizer {
             let second = try readLines(image: original, margin: 0, original: original)
             lines = arbitrate(lines, with: second, image: padded)
         }
+        lines = rereadChapterLabels(lines, original: original)
+        lines = rereadYearDots(lines, original: original)
+        lines = recoverListMarkers(lines, original: original)
+        lines = measureStrokes(lines, original: original)
         // 그림 영역은 여기서 찾지 않는다: 줄 높이 기준을 책 전체로 잡으려면 모든 쪽 인식이 끝나야 한다 (`detectFigures`)
         return OCRPage(index: index, lines: lines.map(\.ocrLine), pixelWidth: original.width, pixelHeight: original.height)
     }
@@ -88,14 +92,112 @@ enum TextRecognizer {
             let fixes = hanjaReplacements(candidate: candidate, image: image)
                 + missingGlyphInsertions(candidate: candidate, alternatives: Array(candidates.dropFirst()), image: image)
                 + misreadReplacements(candidate: candidate, image: image)
+            // 영문 글자를 뺀 한글 구간으로 잰 글자 크기 (영문이 섞인 줄만). 작은 영문 괄호가 줄 전체 크기를 작게 만드는 것을 막는다
+            var runEm: Double?
+            if let range = KoreanRun.longestRun(in: candidate.string),
+               let units = TextReconstructor.textUnits(String(candidate.string[range])),
+               let part = try? candidate.boundingBox(for: range) {
+                runEm = part.boundingBox.width * PW / units / H
+            }
             let line = OCRLine(
                 text: HanjaSupport.apply(fixes, to: candidate.string),
                 box: PageSnapCore.NormalizedRect(x: (Double(b.minX) * PW - m) / W, y: ((1 - Double(b.maxY)) * PH - m) / H,
                                     width: Double(b.width) * PW / W, height: Double(b.height) * PH / H),
                 confidence: Double(candidate.confidence),
-                color: inkColor(image, normalized: b)
+                color: inkColor(image, normalized: b),
+                runEm: runEm
             )
             return ReadLine(ocrLine: line, candidate: candidate, fixes: fixes)
+        }
+    }
+
+    // MARK: - 연도 가운데점
+
+    /// "1929·2000·2008"을 "19292000•2008"처럼 붙여 읽은 줄을 줄 상자째 잘라 언어 보정을 끄고 ko-KR로 다시 읽는다 (`YearDots`).
+    /// 언어 보정을 켜면 결과가 매번 달라 쓸 수 없다. 1배에서 받아들일 수 없으면 2배로 한 번 더 읽는다.
+    static func rereadYearDots(_ lines: [ReadLine], original: CGImage) -> [ReadLine] {
+        lines.map { line in
+            guard YearDots.isCandidate(line.ocrLine.text) else { return line }
+            let b = line.ocrLine.box
+            let box = CGRect(x: b.x, y: 1 - b.maxY, width: b.width, height: b.height)
+            for scale in [1, 2] as [CGFloat] {
+                guard let crop = cropForRecognition(original, normalized: box, padX: 0.3, forceScale: scale) else { continue }
+                for text in recognizeCandidates(crop, languages: ["ko-KR"], count: 3, languageCorrection: false) {
+                    if let fixed = YearDots.accepted(original: line.ocrLine.text, reread: text) {
+                        var l = line
+                        l.ocrLine.text = fixed
+                        return l
+                    }
+                }
+            }
+            return line
+        }
+    }
+
+    // MARK: - 빠진 목록 기호
+
+    /// 같은 쪽 목록 기호 줄들과 높이가 비슷하고 조금 오른쪽에서 시작하는 기호 없는 줄은 기호가 빠졌을 수 있다.
+    /// 기호 줄의 왼쪽 끝부터 넓게 잘라 다시 읽고, "같은 계열 기호 + 원래 글자"일 때만 기호를 붙인다 (`MarkerRecovery`).
+    static func recoverListMarkers(_ lines: [ReadLine], original: CGImage) -> [ReadLine] {
+        var result = lines
+        let candidates = MarkerRecovery.candidates(lines: lines.map(\.ocrLine), heightToWidth: Double(original.height) / Double(original.width))
+        for c in candidates {
+            let b = lines[c.index].ocrLine.box
+            let box = CGRect(x: c.cropLeft, y: 1 - b.maxY, width: b.maxX - c.cropLeft, height: b.height)
+            guard let crop = cropForRecognition(original, normalized: box, padX: 0) else { continue }
+            for text in recognizeCandidates(crop, languages: languages, count: 3) {
+                if let fixed = MarkerRecovery.accepted(original: lines[c.index].ocrLine.text, reread: text, families: c.families) {
+                    result[c.index].ocrLine.text = fixed
+                    // 줄 왼쪽 끝을 기호 자리까지 넓힌다 (같은 목록의 다른 줄과 들여쓰기가 같아지게)
+                    result[c.index].ocrLine.box.width += b.x - c.markerLeft
+                    result[c.index].ocrLine.box.x = c.markerLeft
+                    break
+                }
+            }
+        }
+        return result
+    }
+
+    // MARK: - 획 굵기
+
+    /// 줄마다 원본 이미지에서 획 굵기를 잰다 (`StrokeMeter`).
+    static func measureStrokes(_ lines: [ReadLine], original: CGImage) -> [ReadLine] {
+        let w = original.width, h = original.height
+        var gray = [UInt8](repeating: 0, count: w * h)
+        guard let ctx = CGContext(data: &gray, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return lines }
+        ctx.draw(original, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return lines.map { line in
+            var l = line
+            let b = line.ocrLine.box
+            l.ocrLine.stroke = StrokeMeter.strokeWidth(
+                gray: gray, width: w, height: h,
+                x0: Int((b.x * Double(w)).rounded(.down)), y0: Int((b.y * Double(h)).rounded(.down)),
+                x1: Int((b.maxX * Double(w)).rounded(.up)), y1: Int((b.maxY * Double(h)).rounded(.up)))
+            return l
+        }
+    }
+
+    // MARK: - 장 번호 띠
+
+    /// 장 번호 띠("제장장" 등으로 잘못 읽힌 짧은 줄)의 상자만 잘라 다시 읽고, "제3장" 꼴일 때만 바꾼다 (`ChapterLabel`).
+    static func rereadChapterLabels(_ lines: [ReadLine], original: CGImage) -> [ReadLine] {
+        lines.map { line in
+            guard ChapterLabel.isRereadCandidate(line.ocrLine.text) else { return line }
+            let b = line.ocrLine.box
+            // 줄 상자는 좌상단 원점, 자르기는 좌하단 원점
+            let box = CGRect(x: b.x, y: 1 - b.maxY, width: b.width, height: b.height)
+            for padX in [0.3, 0.6] as [CGFloat] {
+                guard let crop = cropForRecognition(original, normalized: box, padX: padX) else { continue }
+                for candidate in recognizeCandidates(crop, languages: languages, count: 3) {
+                    if let label = ChapterLabel.accepted(candidate) {
+                        var fixed = line
+                        fixed.ocrLine.text = label
+                        return fixed
+                    }
+                }
+            }
+            return line
         }
     }
 
@@ -306,10 +408,10 @@ enum TextRecognizer {
         recognizeCandidates(image, languages: ["ko-KR"], count: count)
     }
 
-    private static func recognizeCandidates(_ image: CGImage, languages: [String], count: Int) -> [String] {
+    private static func recognizeCandidates(_ image: CGImage, languages: [String], count: Int, languageCorrection: Bool = true) -> [String] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
+        request.usesLanguageCorrection = languageCorrection
         request.recognitionLanguages = languages
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do { try handler.perform([request]) } catch { return [] }
@@ -336,14 +438,14 @@ enum TextRecognizer {
     }
 
     /// 구간 둘레에 여백을 두고 잘라 낸다 (가로 여백 = 글자 높이 × padX). 작은 조각은 2배로 키워 인식률을 높인다.
-    private static func cropForRecognition(_ image: CGImage, normalized b: CGRect, padX: CGFloat) -> CGImage? {
+    private static func cropForRecognition(_ image: CGImage, normalized b: CGRect, padX: CGFloat, forceScale: CGFloat? = nil) -> CGImage? {
         let W = CGFloat(image.width), H = CGFloat(image.height)
         var rect = CGRect(x: b.minX * W, y: (1 - b.maxY) * H, width: b.width * W, height: b.height * H)
         rect = rect.insetBy(dx: -rect.height * padX, dy: -rect.height * 0.3)
             .intersection(CGRect(x: 0, y: 0, width: W, height: H)).integral
         guard rect.width >= 4, rect.height >= 4, let cropped = image.cropping(to: rect) else { return nil }
 
-        let scale: CGFloat = rect.height < 80 ? 2 : 1
+        let scale: CGFloat = forceScale ?? (rect.height < 80 ? 2 : 1)
         let margin = rect.height * scale * 0.5
         let w = Int(rect.width * scale + margin * 2), h = Int(rect.height * scale + margin * 2)
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,

@@ -77,15 +77,22 @@ public struct BlockStyle: Sendable, Equatable {
     public var color: ColorRGB?
     /// 블록 전체를 오른쪽으로 들여 쓴 정도 (본문 너비 비율, 0~0.3). 출처·인용 줄처럼 왼쪽이 통째로 빈 블록.
     public var inset: Double
+    /// 내어쓰기 폭 (em, 나머지 줄 들여쓰기 − 첫 줄 들여쓰기). 대화문처럼 첫 줄이 나머지 줄보다 덜 들여 쓰인 문단. 0이면 없음.
+    public var hangingIndent: Double
+    /// 굵은 글씨 문단 (획 굵기로 알아본다)
+    public var bold: Bool
 
     public init(indented: Bool = true, spaceBefore: Bool = false, alignment: BlockAlignment = .start,
-                size: SizeClass = .normal, color: ColorRGB? = nil, inset: Double = 0) {
+                size: SizeClass = .normal, color: ColorRGB? = nil, inset: Double = 0,
+                hangingIndent: Double = 0, bold: Bool = false) {
         self.indented = indented
         self.spaceBefore = spaceBefore
         self.alignment = alignment
         self.size = size
         self.color = color
         self.inset = inset
+        self.hangingIndent = hangingIndent
+        self.bold = bold
     }
 
     public static let plain = BlockStyle()

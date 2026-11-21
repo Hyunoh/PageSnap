@@ -242,3 +242,60 @@ final class TypographyTests: XCTestCase {
         XCTAssertEqual(blocks[0].style.size, .normal)
     }
 }
+
+final class HangingIndentRenderTests: XCTestCase {
+    func testHangingIndentRendersPaddingAndNegativeTextIndent() {
+        // 내어쓰기 대화문 (실제 session-20261117-205438 5쪽): 둘째 줄부터 안쪽으로 들어간 폭이 padding-left, 첫 줄은 그만큼 내민다
+        let block = BookBlock(kind: .paragraph, text: "할머니: 대화", page: 5,
+                              style: BlockStyle(indented: false, inset: 0.05, hangingIndent: 3.4))
+        let html = EPUBBuilder.render(block, sectionID: "s")
+        XCTAssertTrue(html.contains("padding-left: 3.4em"), html)
+        XCTAssertTrue(html.contains("text-indent: -3.4em"), html)
+        XCTAssertTrue(html.contains("margin-left: 5%"), html)
+        // 내어쓰기가 없으면 인라인 스타일에 나오지 않는다
+        let plain = EPUBBuilder.render(BookBlock(kind: .paragraph, text: "일반", page: 1, style: BlockStyle(indented: false)), sectionID: "s")
+        XCTAssertFalse(plain.contains("padding-left"), plain)
+        XCTAssertEqual(BlockStyle(), BlockStyle(hangingIndent: 0))
+    }
+}
+
+final class ChapterHeadingRenderTests: XCTestCase {
+    func testChapterHeadingRendersLineBreaksButTocStaysOneLine() {
+        // 2단계 G2: 장 번호를 줄바꿈으로 붙인 장 제목은 h2에서 <br/>로 나뉘고, 절 제목(h3)은 목차에 한 줄로 들어간다
+        let chapterHeading = BookBlock(kind: .heading, text: "제3장\n1929년, 레버리지의 정점과\n통화 수축의 참사", page: 1, headingLevel: 2)
+        let html = EPUBBuilder.render(chapterHeading, sectionID: "s")
+        XCTAssertTrue(html.hasPrefix("<h2"), html)
+        XCTAssertTrue(html.contains("제3장<br/>1929년, 레버리지의 정점과<br/>통화 수축의 참사"), html)
+        XCTAssertEqual(BookDocument.oneLine(chapterHeading.text), "제3장 1929년, 레버리지의 정점과 통화 수축의 참사")
+        let doc = BookDocument(title: "t", author: "", blocks: [
+            chapterHeading,
+            BookBlock(kind: .heading, text: "대공황의 교훈", page: 6, headingLevel: 3)
+        ])
+        XCTAssertEqual(doc.chapters().map(\.title), ["제3장 1929년, 레버리지의 정점과 통화 수축의 참사"])
+        XCTAssertEqual(EPUBBuilder.sections(of: doc.chapters()[0], chapterNumber: 1).map(\.title), ["대공황의 교훈"])
+        XCTAssertTrue(EPUBBuilder.render(doc.blocks[1], sectionID: "sec-1-1").hasPrefix(#"<h3 id="sec-1-1""#))
+        // 제목 비교(TitleCorrection)는 줄바꿈 때문에 깨지지 않는다
+        XCTAssertEqual(TitleCorrection.correct("제3장\n독설의 기술", references: ["독서의 기술"]), "제3장\n독서의 기술")
+    }
+}
+
+final class Level4HeadingRenderTests: XCTestCase {
+    func testLevel4HeadingIsH4AndStaysOutOfToc() {
+        // 4단계(굵은 검은 항목 제목)는 h4로 나오고 목차(sections)·절 번호에 들어가지 않는다
+        let doc = BookDocument(title: "t", author: "", blocks: [
+            BookBlock(kind: .heading, text: "제5장\n2008년", page: 1, headingLevel: 2),
+            BookBlock(kind: .heading, text: "저금리 환경", page: 2, headingLevel: 3),
+            BookBlock(kind: .heading, text: "① 헤지 금융(Hedge Finance)", page: 4, headingLevel: 4),
+            BookBlock(kind: .paragraph, text: "수식", page: 5, style: BlockStyle(indented: false, bold: true))
+        ])
+        XCTAssertEqual(doc.chapters().count, 1)
+        XCTAssertEqual(EPUBBuilder.sections(of: doc.chapters()[0], chapterNumber: 1).map(\.title), ["저금리 환경"])
+        XCTAssertTrue(EPUBBuilder.render(doc.blocks[2], sectionID: "x").hasPrefix("<h4>"))
+        XCTAssertTrue(EPUBBuilder.render(doc.blocks[3], sectionID: "x").contains(#"class="noindent bold""#))
+        let css = String(data: EPUBBuilder(document: doc, images: [:], cover: nil).entries().first { $0.path == "OEBPS/style.css" }!.data, encoding: .utf8)!
+        // 화면 줄바꿈은 띄어 쓴 곳에서만 (word-break: keep-all)
+        XCTAssertTrue(css.contains("word-break: keep-all"), css)
+        XCTAssertTrue(css.contains("h4 {"), css)
+        XCTAssertTrue(css.contains(".bold { font-weight: bold; }"), css)
+    }
+}

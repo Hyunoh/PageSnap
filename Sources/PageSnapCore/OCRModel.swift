@@ -27,12 +27,19 @@ public struct OCRLine: Codable, Hashable, Sendable {
     public var confidence: Double
     /// 글자색이 뚜렷한 색일 때만 (검정·회색이면 nil)
     public var color: ColorRGB?
+    /// 획 굵기 (px, `StrokeMeter`). 굵은 소제목을 알아보는 데 쓴다. 예전 인식 결과에는 없다(nil이면 판정 안 함).
+    public var stroke: Double?
+    /// 영문 글자를 뺀 가장 긴 한글 구간으로 잰 글자 크기 (쪽 높이 비율). 영문이 섞인 줄에서만 있고, 없으면 줄 전체로 잰다.
+    public var runEm: Double?
 
-    public init(text: String, box: NormalizedRect, confidence: Double, color: ColorRGB? = nil) {
+    public init(text: String, box: NormalizedRect, confidence: Double, color: ColorRGB? = nil,
+                stroke: Double? = nil, runEm: Double? = nil) {
         self.text = text
         self.box = box
         self.confidence = confidence
         self.color = color
+        self.stroke = stroke
+        self.runEm = runEm
     }
 }
 

@@ -65,17 +65,19 @@ final class FigureBlocksTests: XCTestCase {
         XCTAssertFalse(a.lines.contains { $0.role == .figureText })
     }
 
-    func testFigureInMiddleOfParagraphGoesAfterParagraph() {
-        // 그림이 빈 공간을 꽉 채우면 앞뒤 줄은 같은 문단이다. 문단은 끊지 않고 그림은 그 뒤로
+    func testFigureInMiddleOfParagraphKeepsOriginalOrder() {
+        // 바꾼 규칙(사용자 요청 "원본과 같은 위치"): 그림이 낀 줄은 항상 새 블록이다. 이전에는 앞 줄이 꽉 차고 문장이 안 끝나면
+        // 문단을 그림 너머로 이어 그림이 문단 뒤로 밀렸다. 이제 문단 · 그림 · 문단 순서가 원본과 같다
         let region = figure(y: 0.17, h: 0.145)
         let p = page(1, [
             L(longA, y: 0.10), L(longB.replacingOccurrences(of: ".", with: ""), y: 0.14),
             L(longA, y: 0.32), L(longB, y: 0.36)
         ], figures: [region])
         let a = TextReconstructor().analyze([p])[0]
-        XCTAssertEqual(a.blocks.map(\.kind), [.paragraph, .figure])
-        XCTAssertTrue(a.blocks[0].text.hasSuffix(longB))
-        XCTAssertEqual(a.blocks[0].text.components(separatedBy: "항구의").count - 1, 2)
+        XCTAssertEqual(a.blocks.map(\.kind), [.paragraph, .figure, .paragraph])
+        XCTAssertTrue(a.blocks[0].text.hasSuffix(longB.replacingOccurrences(of: ".", with: "")))
+        XCTAssertEqual(a.blocks[2].text, longA + " " + longB)
+        XCTAssertFalse(a.blocks[2].style.indented)  // 그림 뒤 첫 줄은 들여 쓰이지 않았다 → EPUB에서 noindent
     }
 
     /// 줄 너비 0.8로 꽉 찬 줄 (오른쪽 끝까지 찬 줄)
@@ -91,11 +93,12 @@ final class FigureBlocksTests: XCTestCase {
         ], figures: [figure(y: 0.18, h: 0.252)])
     }
 
-    func testFigureWithMarginsKeepsParagraphWhenSentenceContinues() {
-        // (a) 앞 줄이 꽉 차고 문장이 안 끝났다 → 빈 공간 크기와 상관없이 같은 문단, 그림은 문단 뒤
+    func testFigureWithMarginsSplitsEvenWhenSentenceContinues() {
+        // (a) 앞 줄이 꽉 차고 문장이 안 끝났어도 그림이 끼면 새 블록 (원본과 같은 위치; 이전에는 문단을 이어 그림이 뒤로 밀렸다)
         let a = TextReconstructor().analyze([marginFigurePage(secondLine: "지도를 다시 펼쳐")])[0]
-        XCTAssertEqual(a.blocks.map(\.kind), [.paragraph, .figure])
-        XCTAssertEqual(a.blocks[0].text, longA + " 지도를 다시 펼쳐 놓고 오래 바라보았다. 다음 문장이 이어진다.")
+        XCTAssertEqual(a.blocks.map(\.kind), [.paragraph, .figure, .paragraph])
+        XCTAssertEqual(a.blocks[0].text, longA + " 지도를 다시 펼쳐")
+        XCTAssertEqual(a.blocks[2].text, "놓고 오래 바라보았다. 다음 문장이 이어진다.")
         XCTAssertNil(a.imageSuggestion)
     }
 
@@ -169,7 +172,7 @@ final class FigureBlocksTests: XCTestCase {
         XCTAssertEqual(asImage.blocks.map(\.kind), [.image])
     }
 
-    func testParagraphJoinsAcrossPageBoundaryEvenWithFigures() {
+    func testParagraphAcrossPageBoundaryStaysSeparateWhenFigureBetween() {
         // 3쪽: 문장이 끝나지 않은 문단 + 쪽 끝 그림 / 4쪽: 쪽 처음 그림 + 이어지는 문단
         let p3 = page(3, [
             L(longA, y: 0.10), L("낡은 선을 천천히 따라가며", y: 0.14),
@@ -186,11 +189,14 @@ final class FigureBlocksTests: XCTestCase {
         XCTAssertTrue(result[1].blocks[1].continuesFromPrevious)
 
         let doc = BookDocument.assemble(title: "t", author: "", pages: result, imagePages: [])
-        // 문단은 한 덩어리로 이어 붙고, 그림 둘은 그 뒤에 남는다
-        XCTAssertEqual(doc.blocks.map(\.kind), [.paragraph, .figure, .figure])
-        XCTAssertEqual(doc.blocks[0].text, longA + " 낡은 선을 천천히 따라가며 다음 기항지까지 남은 거리를 셈해 보았다.")
+        // 실제 session-20261117-205438 13쪽: 그림이 쪽 맨 위, 그 아래 "급격히 낮아졌다…"가 앞 쪽 끝 문단에서 이어진다.
+        // 이어 붙이면 그림이 문단 뒤로 밀려 원본과 달라지므로, 사이에 그림이 있으면 합치지 않고 별도 문단으로 둔다
+        XCTAssertEqual(doc.blocks.map(\.kind), [.paragraph, .figure, .figure, .paragraph])
+        XCTAssertEqual(doc.blocks[0].text, longA + " 낡은 선을 천천히 따라가며")
         XCTAssertEqual(doc.blocks[1].figureKey, FigureKey(page: 3, index: 1))
         XCTAssertEqual(doc.blocks[2].figureKey, FigureKey(page: 4, index: 1))
+        XCTAssertEqual(doc.blocks[3].text, "다음 기항지까지 남은 거리를 셈해 보았다.")
+        XCTAssertFalse(doc.blocks[3].style.indented)  // EPUB에서 noindent
     }
 
     func testFigureAtPageStartDoesNotLinkWhenSentenceEnded() {

@@ -111,7 +111,7 @@ public struct EPUBBuilder: Sendable {
                     body += #"<div class="figure"><img src="\#(Self.figurePath(key))" alt="\#(key.page)쪽 그림"/></div>"# + "\n"
                     continue
                 }
-                if block.kind == .heading, block.headingLevel >= 3 { sectionNumber += 1 }
+                if block.kind == .heading, block.headingLevel == 3 { sectionNumber += 1 }
                 body += Self.render(block, sectionID: Self.sectionID(chapter: i + 1, number: sectionNumber)) + "\n"
             }
             entries.append(ZipEntry(path: "OEBPS/" + path, text: xhtml(title: chapter.title, body: body)))
@@ -157,12 +157,17 @@ public struct EPUBBuilder: Sendable {
         """
     }
 
+    /// 0.5 단위 em을 CSS 숫자로 (1 → "1", 1.5 → "1.5")
+    static func cssEm(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v) }
+
     private var styleCSS: String {
         """
-        body { margin: 0; padding: 0; }
-        p { margin: 0; text-indent: 1em; line-height: 1.6; text-align: justify; }
+        body { margin: 0; padding: 0; word-break: keep-all; overflow-wrap: break-word; }
+        p { margin: 0; text-indent: \(Self.cssEm(document.indentEm))em; line-height: 1.6; text-align: justify; }
         h2 { margin: 2em 0 1em; font-size: 1.3em; font-weight: bold; line-height: 1.5; text-align: left; page-break-before: always; page-break-after: avoid; }
         h3 { margin: 1.5em 0 0.7em; font-size: 1.1em; font-weight: bold; line-height: 1.5; text-align: left; page-break-after: avoid; }
+        h4 { margin: 1.2em 0 0.5em; font-size: 1em; font-weight: bold; line-height: 1.5; text-align: left; page-break-after: avoid; }
+        .bold { font-weight: bold; }
         .noindent, .center, .right, .scene, blockquote p, .footnote p { text-indent: 0; }
         .space { margin-top: 1em; }
         .center { text-align: center; }
@@ -201,6 +206,7 @@ public struct EPUBBuilder: Sendable {
         var c: [String] = []
         if includeIndent, !style.indented, style.alignment == .start { c.append("noindent") }
         if style.spaceBefore { c.append("space") }
+        if style.bold { c.append("bold") }
         switch style.alignment {
         case .center: c.append("center")
         case .end: c.append("right")
@@ -214,7 +220,7 @@ public struct EPUBBuilder: Sendable {
         return c
     }
 
-    static func attributes(classes: [String], color: ColorRGB?, inset: Double = 0) -> String {
+    static func attributes(classes: [String], color: ColorRGB?, inset: Double = 0, hangingIndent: Double = 0) -> String {
         var a = ""
         if !classes.isEmpty { a += #" class="\#(classes.joined(separator: " "))""# }
         var css: [String] = []
@@ -222,6 +228,12 @@ public struct EPUBBuilder: Sendable {
         // 왼쪽 들여쓰기는 화면 너비 비율로 (Kindle의 좁은 화면에서도 원문과 같은 비례)
         let percent = Int((inset * 100).rounded())
         if percent > 0 { css.append("margin-left: \(percent)%") }
+        // 내어쓰기: 첫 줄만 왼쪽으로 내민다 (대화문). 둘째 줄부터 안쪽으로 들어간 폭이 padding-left
+        if hangingIndent > 0 {
+            let em = String(format: "%.1f", hangingIndent)
+            css.append("padding-left: \(em)em")
+            css.append("text-indent: -\(em)em")
+        }
         if !css.isEmpty { a += #" style="\#(css.joined(separator: "; "))""# }
         return a
     }
@@ -235,12 +247,12 @@ public struct EPUBBuilder: Sendable {
         let style = block.style
         switch block.kind {
         case .heading:
-            let level = block.headingLevel >= 3 ? 3 : 2
+            let level = block.headingLevel >= 4 ? 4 : (block.headingLevel == 3 ? 3 : 2)
             let id = level == 3 ? #" id="\#(sectionID)""# : ""
             let cls = classes(for: style, includeIndent: false).filter { $0 != "space" }
             return "<h\(level)\(id)\(attributes(classes: cls, color: style.color, inset: style.inset))>\(inline(block.text))</h\(level)>"
         case .paragraph:
-            return "<p\(attributes(classes: classes(for: style, includeIndent: true), color: style.color, inset: style.inset))>\(inline(block.text))</p>"
+            return "<p\(attributes(classes: classes(for: style, includeIndent: true), color: style.color, inset: style.inset, hangingIndent: style.hangingIndent))>\(inline(block.text))</p>"
         case .listItem:
             return "<p\(attributes(classes: ["list"] + classes(for: style, includeIndent: false), color: style.color))>\(inline(block.text))</p>"
         case .scene:
@@ -262,7 +274,7 @@ public struct EPUBBuilder: Sendable {
     /// 장 안의 절 제목들 (목차 하위 항목).
     static func sections(of chapter: BookChapter, chapterNumber: Int) -> [(id: String, title: String)] {
         var result: [(id: String, title: String)] = []
-        for block in chapter.blocks where block.kind == .heading && block.headingLevel >= 3 {
+        for block in chapter.blocks where block.kind == .heading && block.headingLevel == 3 {
             result.append((sectionID(chapter: chapterNumber, number: result.count + 1), BookDocument.oneLine(block.text)))
         }
         return result

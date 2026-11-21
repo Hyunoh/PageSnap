@@ -32,7 +32,7 @@ let author = option("--author") ?? ""
 let raw = flag("--raw")
 let figuresFolder = option("--figures")
 guard let folder = args.first else {
-    FileHandle.standardError.write("사용: ocr-check <캡처 폴더> [--pages 13,14] [--cache 결과.json] [--raw] [--title 제목] [--author 저자] [--figures 출력 폴더]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("사용: ocr-check <캡처 폴더> [--pages 13,14] [--cache 결과.json] [--raw] [--title 제목] [--author 저자] [--figures 출력 폴더] [--doc]\n".data(using: .utf8)!)
     exit(2)
 }
 setvbuf(stdout, nil, _IONBF, 0)
@@ -144,13 +144,19 @@ if let figuresFolder {
     print("  글자 상자 밖 잉크 비율 — 영역 있는 쪽: " + stats(withRegions))
 }
 
+let strokeReference: Double? = {
+    let v = pages.flatMap { $0.lines.compactMap(\.stroke) }.sorted()
+    return v.isEmpty ? nil : v[v.count / 2]
+}()
 for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.index) ?? true {
     print("\n=== \(page.index)쪽" + (analysis.imageSuggestion.map { "  ⚠ \($0)" } ?? ""))
     if raw {
         for l in page.lines {
             let inFigure = analysis.figures.contains { $0.containsCenter(of: l.box) }
+            // 획 굵기(px)와 굵음 표시 (책 전체 줄 획 굵기 중앙값의 1.35배 이상이면 B)
+            let strokeText = l.stroke.map { String(format: "s=%.2f%@", $0, StrokeMeter.isBold(stroke: $0, reference: strokeReference) ? "B" : "") } ?? "s=-"
             print(String(format: "  y=%.3f x=%.3f w=%.3f h=%.4f %@ ", l.box.y, l.box.x, l.box.width, l.box.height, l.color?.hex ?? "-")
-                  + (inFigure ? "[그림 안] " : "") + l.text)
+                  + strokeText + " " + (inFigure ? "[그림 안] " : "") + l.text)
         }
         print("  ---")
     }
@@ -158,6 +164,7 @@ for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.in
         let s = b.style
         var tags = ["\(b.kind)" + (b.kind == .heading ? "\(b.headingLevel)" : "")]
         if s.indented { tags.append("들여씀") }
+        if s.bold { tags.append("굵음") }
         if s.spaceBefore { tags.append("빈줄") }
         if s.alignment != .start { tags.append("\(s.alignment)") }
         if s.size != .normal { tags.append("\(s.size)") }
@@ -173,6 +180,22 @@ for (page, analysis) in zip(pages, analyses) where pagesOption?.contains(page.in
 }
 let doc = BookDocument.assemble(title: title.isEmpty ? "확인" : title, author: author, pages: analyses,
                                 imagePages: Set(analyses.filter(\.suggestsImage).map(\.index)))
+let docFull = flag("--doc-full")
+if flag("--doc") {
+    // 조립된 책의 블록 순서 (쪽 경계 잇기·그림 위치 확인용)
+    print("\n=== 조립한 책")
+    for b in doc.blocks {
+        let head = b.kind == .figure ? "figure#\(b.figureIndex)" : "\(b.kind)" + (b.style.indented ? " 들여씀" : " noindent")
+        print("  p\(b.page) [\(head)] \((docFull ? b.text[...] : b.text.prefix(24)).replacingOccurrences(of: "\n", with: "⏎"))")
+    }
+}
+do {
+    // 첫 줄 들여쓰기 폭 분포 (EPUB 본문 들여쓰기 em 결정용)
+    let v = analyses.flatMap(\.blocks).filter { $0.kind == .paragraph && $0.style.indented }.map(\.indentEm).sorted()
+    if let lo = v.first, let hi = v.last {
+        print(String(format: "\n들여쓰기 em: %d문단, 중앙값 %.2f, 최소 %.2f, 최대 %.2f → EPUB %.1fem", v.count, v[v.count / 2], lo, hi, doc.indentEm))
+    }
+}
 print("\n그림 \(doc.figureCount)개 · 목차: " + doc.chapters().map(\.title).joined(separator: " · "))
 
 /// 쪽 이미지에 글자 상자(가는 파랑)와 그림 영역(빨강)을 그린다.
